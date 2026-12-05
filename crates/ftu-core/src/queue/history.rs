@@ -25,6 +25,8 @@ pub enum HistoryError {
 #[serde(rename_all = "snake_case")]
 pub enum Disposition {
     Uploaded,
+    /// Sent, but only partly imported or never confirmed. Not to be sent again unasked.
+    Incomplete,
     Skipped,
 }
 
@@ -33,6 +35,9 @@ pub struct Record {
     pub disposition: Disposition,
     pub file_name: String,
     pub at: DateTime<Utc>,
+    /// What is known about an incomplete upload.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,11 +76,32 @@ impl History {
         })
     }
 
+    /// Reads, changes and writes the file while holding a lock, so that the application and the
+    /// command line tool cannot undo each other's entries.
+    pub fn update(path: &Path, change: impl FnOnce(&mut Self)) -> Result<Self, HistoryError> {
+        let _lock = lock(path).map_err(|source| HistoryError::Io {
+            path: path.to_owned(),
+            source,
+        })?;
+        let mut history = Self::load(path)?;
+        change(&mut history);
+        history.save(path)?;
+        Ok(history)
+    }
+
     pub fn get(&self, hash: &str) -> Option<&Record> {
         self.files.get(hash)
     }
 
     pub fn record(&mut self, hash: &str, file_name: &str, disposition: Disposition) {
+        self.insert(hash, file_name, disposition, String::new());
+    }
+
+    pub fn record_incomplete(&mut self, hash: &str, file_name: &str, note: &str) {
+        self.insert(hash, file_name, Disposition::Incomplete, note.to_owned());
+    }
+
+    fn insert(&mut self, hash: &str, file_name: &str, disposition: Disposition, note: String) {
         if hash.is_empty() {
             return;
         }
@@ -85,6 +111,7 @@ impl History {
                 disposition,
                 file_name: file_name.to_owned(),
                 at: Utc::now(),
+                note,
             },
         );
     }
@@ -108,6 +135,20 @@ impl History {
     }
 }
 
+/// An exclusive lock on a companion file, released when dropped.
+fn lock(path: &Path) -> io::Result<fs::File> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +165,25 @@ mod tests {
         let loaded = History::load(&path).unwrap();
         assert_eq!(loaded, history);
         assert!(loaded.get("").is_none());
+    }
+
+    #[test]
+    fn concurrent_updates_do_not_lose_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::thread::scope(|scope| {
+            for writer in 0..8 {
+                let path = &path;
+                scope.spawn(move || {
+                    for i in 0..10 {
+                        let hash = format!("{writer}-{i}");
+                        History::update(path, |h| h.record(&hash, "f", Disposition::Uploaded))
+                            .unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(History::load(&path).unwrap().files.len(), 80);
     }
 
     #[test]

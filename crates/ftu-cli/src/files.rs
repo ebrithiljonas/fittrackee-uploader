@@ -7,8 +7,8 @@ use clap::{Args, ValueEnum};
 use ftu_core::{
     api::models::{Equipment, Sport, Visibility},
     parse::Summary,
-    queue::{self, Disposition, Entry, History},
-    upload::{self, Choices, Plan},
+    queue::{self, Disposition, Entry, History, Record},
+    upload::{self, Choices, Job, Outcome, Plan},
 };
 
 use crate::context::Context;
@@ -143,6 +143,7 @@ pub fn scan(context: Context, args: Scan) -> Result<()> {
     )? {
         let state = match history.get(&entry.hash).map(|r| r.disposition) {
             Some(Disposition::Uploaded) => "uploaded",
+            Some(Disposition::Incomplete) => "check",
             Some(Disposition::Skipped) => "skipped",
             None => "pending",
         };
@@ -169,6 +170,14 @@ fn find_equipment<'a>(equipment: &'a [Equipment], names: &[String]) -> Result<Ve
                 .with_context(|| format!("unknown or inactive equipment “{name}”"))
         })
         .collect()
+}
+
+fn report_sent_before(name: &str, record: &Record) {
+    if record.disposition == Disposition::Incomplete {
+        println!("{name}: sent before, skipped: {}", record.note);
+    } else {
+        println!("{name}: already uploaded, skipped");
+    }
 }
 
 pub async fn upload(mut context: Context, args: Upload) -> Result<()> {
@@ -213,21 +222,19 @@ pub async fn upload(mut context: Context, args: Upload) -> Result<()> {
         .transpose()?;
 
     let state_file = context.dirs.state_file();
-    let mut history = History::load(&state_file)?;
     let mut failures = 0;
     for entry in &entries {
         let name = entry.file_name();
-        if !args.again
-            && history
-                .get(&entry.hash)
-                .is_some_and(|r| r.disposition == Disposition::Uploaded)
-        {
-            println!("{name}: already uploaded, skipped");
-            continue;
-        }
         if let Err(error) = &entry.preview {
             eprintln!("{name}: {error}");
             failures += 1;
+            continue;
+        }
+        if !args.again
+            && let Some(record) = History::load(&state_file)?.get(&entry.hash)
+            && record.disposition != Disposition::Skipped
+        {
+            report_sent_before(&name, record);
             continue;
         }
         let hint = entry.summary().and_then(|s| s.sport);
@@ -261,32 +268,43 @@ pub async fn upload(mut context: Context, args: Upload) -> Result<()> {
             println!("{name}: would upload as {} ({how})", sport.label);
             continue;
         }
-        match upload::execute(plan, &client, |task| {
+        let job = Job {
+            entry,
+            plan,
+            sport_id: sport.id,
+            sport_label: &sport.label,
+            title: &title,
+            config: &context.config,
+            history: &state_file,
+            again: args.again,
+        };
+        let outcome = upload::run(job, &client, |task| {
             eprintln!("{name}: server is processing, {}%", task.progress);
         })
-        .await
-        {
-            Ok(report) => {
-                println!(
-                    "{name}: uploaded {} workout(s) as {} ({how})",
-                    report.created, sport.label
-                );
-                for (file, reason) in &report.errors {
-                    eprintln!("{name}: {file} was not imported: {reason}");
-                }
-                history.record(&entry.hash, &name, Disposition::Uploaded);
-                history.remember_title(&title);
-                history.last_sport_id = Some(sport.id);
-                // Saved after every upload: an interrupted run must not upload twice.
-                history.save(&state_file)?;
-                if !report.is_complete() {
+        .await;
+        match outcome {
+            Ok(Outcome::SentBefore(record)) => report_sent_before(&name, &record),
+            Ok(Outcome::Sent(sent)) => {
+                if let Some(shortfall) = sent.report.shortfall() {
+                    eprintln!("{name}: {shortfall}");
                     failures += 1;
                 } else {
-                    match upload::file_away(&entry.path, &sport.label, &title, &context.config) {
-                        Ok(Some(target)) => println!("{name}: moved to {}", target.display()),
-                        Ok(None) => {}
-                        Err(error) => eprintln!("{name}: uploaded, but not moved: {error}"),
-                    }
+                    println!(
+                        "{name}: uploaded {} workout(s) as {} ({how})",
+                        sent.report.created, sport.label
+                    );
+                }
+                if let Some(target) = sent.moved_to {
+                    println!("{name}: moved to {}", target.display());
+                }
+                if let Some(error) = sent.move_error {
+                    eprintln!("{name}: uploaded, but not moved: {error}");
+                }
+                if let Some(error) = sent.history_error {
+                    bail!("{name}: uploaded, but the history could not be written: {error}");
+                }
+                if sent.report.expired {
+                    bail!("the connection has expired, run `ftu login` again");
                 }
             }
             Err(error) => {

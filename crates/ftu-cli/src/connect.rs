@@ -58,11 +58,8 @@ pub async fn login(mut context: Context, args: Login) -> Result<()> {
     }
     let http = http_client()?;
     let server = server_config(&http, &instance).await?;
-    if !server.is_supported() {
-        bail!(
-            "FitTrackee {} is too old, 1.4.0 or newer is needed",
-            server.version
-        );
+    if let Some(reason) = server.unsupported_reason() {
+        bail!(reason);
     }
     // Fail now rather than after the user has gone through the browser.
     let store = context.store()?;

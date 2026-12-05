@@ -2,7 +2,7 @@
 
 use ftu_core::{
     api::models::{Equipment, Sport, Visibility},
-    queue::{Disposition, Entry},
+    queue::{Disposition, Entry, Record},
     upload::{self, Choices},
 };
 
@@ -13,13 +13,22 @@ pub enum Status {
     Pending,
     Uploading,
     Uploaded,
-    /// An archive was only partly imported.
-    Partial(String),
+    /// Sent, but only partly imported or never confirmed.
+    Incomplete(String),
     Skipped,
     Failed(String),
 }
 
 impl Status {
+    /// What the history says about a file.
+    fn recorded(record: &Record) -> Self {
+        match record.disposition {
+            Disposition::Uploaded => Self::Uploaded,
+            Disposition::Incomplete => Self::Incomplete(record.note.clone()),
+            Disposition::Skipped => Self::Skipped,
+        }
+    }
+
     /// Still waiting for a decision.
     pub fn is_open(&self) -> bool {
         matches!(self, Self::Pending | Self::Failed(_))
@@ -182,7 +191,7 @@ impl Item {
     pub fn blocker(&self, online: bool) -> Option<&'static str> {
         match (&self.status, &self.entry.preview) {
             (Status::Uploading, _) => Some("Upload in progress"),
-            (Status::Uploaded | Status::Partial(_), _) => Some("Already uploaded"),
+            (Status::Uploaded | Status::Incomplete(_), _) => Some("Already uploaded"),
             (Status::Skipped, _) => Some("Skipped"),
             (_, Err(_)) => Some("This file cannot be read"),
             _ if !online => Some("Not connected to FitTrackee"),
@@ -306,15 +315,20 @@ impl Queue {
                 Some(index) => {
                     let mut item = previous.remove(index);
                     item.entry = file.entry;
+                    // The command line tool may have dealt with the file in the meantime.
+                    if let Some(record) = &file.earlier
+                        && item.status != Status::Uploading
+                    {
+                        item.status = Status::recorded(record);
+                    }
                     item
                 }
                 None => {
                     self.next_key += 1;
-                    let status = match file.earlier {
-                        Some(Disposition::Uploaded) => Status::Uploaded,
-                        Some(Disposition::Skipped) => Status::Skipped,
-                        None => Status::Pending,
-                    };
+                    let status = file
+                        .earlier
+                        .as_ref()
+                        .map_or(Status::Pending, Status::recorded);
                     Item {
                         key: self.next_key,
                         entry: file.entry,
@@ -361,7 +375,7 @@ impl Queue {
 mod tests {
     use std::path::PathBuf;
 
-    use ftu_core::api::models::EquipmentType;
+    use ftu_core::{api::models::EquipmentType, queue::History};
 
     use super::*;
 
@@ -407,10 +421,31 @@ mod tests {
     }
 
     fn scanned(name: &str, earlier: Option<Disposition>) -> ScannedFile {
-        ScannedFile {
-            entry: fixture(name),
-            earlier,
-        }
+        let entry = fixture(name);
+        let earlier = earlier.map(|disposition| {
+            let mut history = History::default();
+            history.record(&entry.hash, name, disposition);
+            history.get(&entry.hash).unwrap().clone()
+        });
+        ScannedFile { entry, earlier }
+    }
+
+    #[test]
+    fn a_rescan_takes_over_what_happened_elsewhere() {
+        let mut queue = queue(vec![scanned("run.fit", None), scanned("run.gpx", None)]);
+        queue.merge(
+            vec![
+                scanned("run.fit", Some(Disposition::Uploaded)),
+                scanned("run.gpx", Some(Disposition::Incomplete)),
+            ],
+            &catalog(),
+            Defaults::default(),
+            false,
+        );
+        assert_eq!(queue.items[0].status, Status::Uploaded);
+        assert!(matches!(queue.items[1].status, Status::Incomplete(_)));
+        // Incomplete uploads stay in sight even after a restart.
+        assert_eq!(queue.hidden_count(), 0);
     }
 
     fn queue(files: Vec<ScannedFile>) -> Queue {

@@ -20,7 +20,9 @@ use crate::{
     },
     config::Config,
     parse::{FileKind, SportHint, Summary},
-    queue::{Entry, annotated_name, content_hash, move_into},
+    queue::{
+        Disposition, Entry, History, HistoryError, Record, annotated_name, content_hash, move_into,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -265,40 +267,207 @@ pub fn check_equipment(selected: &[&Equipment]) -> Result<(), PlanError> {
 /// What an upload led to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
-    /// Workouts now on the server.
+    /// Workouts known to be on the server.
     pub created: u32,
     /// Files within an archive that were not imported.
     pub errors: FileErrors,
+    /// Why it is not known what arrived.
+    pub unconfirmed: Option<String>,
+    /// The connection stopped being accepted while waiting.
+    pub expired: bool,
 }
 
 impl Report {
     /// Everything arrived, so the local file is no longer needed.
     pub fn is_complete(&self) -> bool {
-        self.created > 0 && self.errors.is_empty()
+        self.created > 0 && self.errors.is_empty() && self.unconfirmed.is_none()
     }
+
+    /// What is missing, if anything.
+    pub fn shortfall(&self) -> Option<String> {
+        if let Some(reason) = &self.unconfirmed {
+            return Some(format!(
+                "{reason}. Check FitTrackee before uploading again."
+            ));
+        }
+        if self.errors.is_empty() {
+            return None;
+        }
+        let rejected: Vec<String> = self
+            .errors
+            .iter()
+            .map(|(file, reason)| format!("{file}: {reason}"))
+            .collect();
+        Some(format!(
+            "{} workout(s) imported, not imported: {}",
+            self.created,
+            rejected.join("; ")
+        ))
+    }
+
+    fn unconfirmed(error: &ApiError) -> Self {
+        Self {
+            unconfirmed: Some(error.to_string()),
+            expired: matches!(error, ApiError::Unauthorized),
+            ..Self::default()
+        }
+    }
+}
+
+/// News from an upload that takes a while.
+#[derive(Debug, Clone, Copy)]
+pub enum Progress<'a> {
+    /// The server took the archive and processes it in the background.
+    Accepted,
+    Processing(&'a UploadTask),
 }
 
 const TASK_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const TASK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-/// Sends the plan and, for archives processed in the background, waits for the result.
+/// Sends the plan and, for archives processed in the background, waits for the result. An error
+/// means nothing arrived; anything uncertain is reported as unconfirmed.
 pub async fn execute(
     plan: Plan,
     client: &ApiClient,
-    progress: impl FnMut(&UploadTask) + Send,
+    mut progress: impl FnMut(Progress<'_>) + Send,
 ) -> Result<Report, ApiError> {
-    match plan.send(client).await? {
-        UploadOutcome::Created(workouts) => Ok(Report {
+    match plan.send(client).await {
+        Ok(UploadOutcome::Created(workouts)) => Ok(Report {
             created: u32::try_from(workouts.len()).unwrap_or(u32::MAX),
-            errors: FileErrors::new(),
+            ..Report::default()
         }),
-        UploadOutcome::Partial { created, errors } => Ok(Report { created, errors }),
-        UploadOutcome::Queued { task_id } => {
-            let task =
-                wait_for_task(client, &task_id, TASK_POLL_INTERVAL, TASK_TIMEOUT, progress).await?;
-            task_report(task)
+        Ok(UploadOutcome::Partial { created, errors }) => Ok(Report {
+            created,
+            errors,
+            ..Report::default()
+        }),
+        Ok(UploadOutcome::Queued { task_id }) => {
+            progress(Progress::Accepted);
+            let task = wait_for_task(client, &task_id, TASK_POLL_INTERVAL, TASK_TIMEOUT, |task| {
+                progress(Progress::Processing(task));
+            })
+            .await;
+            match task {
+                Ok(task) => task_report(task),
+                Err(error) => Ok(Report::unconfirmed(&error)),
+            }
         }
+        Err(error) if error.outcome_unknown() => Ok(Report::unconfirmed(&error)),
+        Err(error) => Err(error),
     }
+}
+
+/// One file to upload, and what to do around it.
+#[derive(Debug)]
+pub struct Job<'a> {
+    pub entry: &'a Entry,
+    pub plan: Plan,
+    pub sport_id: u32,
+    pub sport_label: &'a str,
+    pub title: &'a str,
+    pub config: &'a Config,
+    pub history: &'a Path,
+    /// Send the file even if the history says it was sent before.
+    pub again: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RunError {
+    #[error(transparent)]
+    Api(#[from] ApiError),
+    /// Without the history a file could be sent twice, so nothing is sent.
+    #[error("the upload history cannot be used: {0}")]
+    History(#[from] HistoryError),
+}
+
+#[derive(Debug)]
+pub enum Outcome {
+    /// Nothing was sent, because this content was sent before.
+    SentBefore(Record),
+    Sent(Sent),
+}
+
+#[derive(Debug)]
+pub struct Sent {
+    pub report: Report,
+    pub moved_to: Option<PathBuf>,
+    /// The upload worked but filing the file away did not.
+    pub move_error: Option<String>,
+    /// The upload worked but could not be written down.
+    pub history_error: Option<String>,
+}
+
+const NOT_YET_CONFIRMED: &str = "The server accepted the archive, but the result was not seen";
+
+/// The whole life of an upload: check the history, send, write down, file away.
+pub async fn run(
+    job: Job<'_>,
+    client: &ApiClient,
+    mut progress: impl FnMut(&UploadTask) + Send,
+) -> Result<Outcome, RunError> {
+    let hash = job.entry.hash.as_str();
+    let name = job.entry.file_name();
+    let history = History::load(job.history)?;
+    if !job.again
+        && let Some(record) = history.get(hash)
+        && record.disposition != Disposition::Skipped
+    {
+        return Ok(Outcome::SentBefore(record.clone()));
+    }
+
+    let mut history_error = None;
+    let mut write = |change: &dyn Fn(&mut History)| {
+        if let Err(error) = History::update(job.history, |h| change(h)) {
+            history_error = Some(error.to_string());
+        }
+    };
+    let mut accepted = false;
+    let result = execute(job.plan, client, |news| match news {
+        // Written down at once: the application may be closed while the server works.
+        Progress::Accepted => {
+            accepted = true;
+            write(&|h| h.record_incomplete(hash, &name, NOT_YET_CONFIRMED));
+        }
+        Progress::Processing(task) => progress(task),
+    })
+    .await;
+    let report = match result {
+        Ok(report) => report,
+        Err(error) => {
+            if accepted {
+                // The server has told us that nothing was imported.
+                write(&|h| h.forget(hash));
+            }
+            return Err(error.into());
+        }
+    };
+
+    // Written down before the file is moved: it must not be sent twice.
+    let shortfall = report.shortfall();
+    write(&|h| {
+        match &shortfall {
+            Some(note) => h.record_incomplete(hash, &name, note),
+            None => h.record(hash, &name, Disposition::Uploaded),
+        }
+        h.remember_title(job.title);
+        h.last_sport_id = Some(job.sport_id);
+    });
+
+    let (moved_to, move_error) = if report.is_complete() {
+        match file_away(&job.entry.path, job.sport_label, job.title, job.config) {
+            Ok(target) => (target, None),
+            Err(error) => (None, Some(error.to_string())),
+        }
+    } else {
+        (None, None)
+    };
+    Ok(Outcome::Sent(Sent {
+        report,
+        moved_to,
+        move_error,
+        history_error,
+    }))
 }
 
 fn task_report(task: UploadTask) -> Result<Report, ApiError> {
@@ -310,9 +479,10 @@ fn task_report(task: UploadTask) -> Result<Report, ApiError> {
         return Err(failed(reason));
     }
     if task.status == TaskStatus::Aborted {
-        return Err(failed(
-            "the import was aborted on the server; check which workouts arrived".into(),
-        ));
+        return Ok(Report {
+            unconfirmed: Some("The import was aborted on the server".into()),
+            ..Report::default()
+        });
     }
     let errors = task.errored_files.files;
     let created = task
@@ -321,7 +491,11 @@ fn task_report(task: UploadTask) -> Result<Report, ApiError> {
     if created == 0 {
         return Err(failed("no workout of the archive could be imported".into()));
     }
-    Ok(Report { created, errors })
+    Ok(Report {
+        created,
+        errors,
+        ..Report::default()
+    })
 }
 
 /// Moves an uploaded file out of the source folder, if configured. Returns its new location.
@@ -516,7 +690,8 @@ mod tests {
         let some = task_report(task(TaskStatus::Errored, 3, &["x"])).unwrap();
         assert!(!some.is_complete() && some.created == 2);
         assert!(task_report(task(TaskStatus::Errored, 1, &["x"])).is_err());
-        assert!(task_report(task(TaskStatus::Aborted, 3, &[])).is_err());
+        let aborted = task_report(task(TaskStatus::Aborted, 3, &[])).unwrap();
+        assert!(!aborted.is_complete() && aborted.shortfall().is_some());
     }
 
     #[test]

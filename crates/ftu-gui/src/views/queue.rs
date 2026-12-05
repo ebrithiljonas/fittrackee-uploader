@@ -131,7 +131,7 @@ fn status_icon(p: &Palette, item: &Item) -> (&'static str, egui::Color32, &'stat
         Status::Pending => (icon::CIRCLE, p.muted, "Waiting"),
         Status::Uploading => (icon::CIRCLE_NOTCH, p.accent, "Uploading"),
         Status::Uploaded => (icon::CHECK_CIRCLE, p.success, "Uploaded"),
-        Status::Partial(_) => (icon::WARNING_CIRCLE, p.warning, "Partly imported"),
+        Status::Incomplete(_) => (icon::WARNING_CIRCLE, p.warning, "Needs checking"),
         Status::Skipped => (icon::SKIP_FORWARD, p.muted, "Skipped"),
         Status::Failed(_) => (icon::X_CIRCLE, p.danger, "Failed"),
     }

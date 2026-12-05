@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use ftu_core::{
     api::models::{Equipment, EquipmentType, Sport},
     config::Config,
-    queue::{Disposition, Entry},
+    queue::{Disposition, Entry, History},
 };
 use ftu_gui::{
     app::{App, Options},
@@ -96,9 +96,14 @@ pub fn files() -> Vec<ScannedFile> {
         ("broken.gpx", None),
     ]
     .into_iter()
-    .map(|(name, earlier)| ScannedFile {
-        entry: fixture(name),
-        earlier,
+    .map(|(name, disposition)| {
+        let entry = fixture(name);
+        let earlier = disposition.map(|disposition| {
+            let mut history = History::default();
+            history.record(&entry.hash, name, disposition);
+            history.get(&entry.hash).unwrap().clone()
+        });
+        ScannedFile { entry, earlier }
     })
     .collect();
     let mut route = fixture("broken.gpx");

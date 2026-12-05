@@ -1,5 +1,7 @@
 //! The application window: state, and what happens on user actions and worker events.
 
+mod events;
+
 use std::path::PathBuf;
 
 use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, ThemePreference};
@@ -13,7 +15,7 @@ use crate::{
     action::Action,
     format::Units,
     model::{Catalog, Defaults, Queue, Status},
-    protocol::{Account, Command, Event, Failure, FolderTarget, Memory, UploadRequest, Uploaded},
+    protocol::{Account, Command, Memory, UploadRequest},
     theme::{self, palette},
     views::{details, onboarding, queue, settings},
     widgets::{
@@ -52,6 +54,15 @@ pub enum Connection {
     },
     Online(Box<Account>),
     Offline(String),
+}
+
+impl Connection {
+    pub fn account(&self) -> Option<&Account> {
+        match self {
+            Self::Online(account) => Some(account),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,10 +135,7 @@ impl App {
     }
 
     pub fn account(&self) -> Option<&Account> {
-        match &self.connection {
-            Connection::Online(account) => Some(account),
-            _ => None,
-        }
+        self.connection.account()
     }
 
     fn defaults(&self) -> Defaults {
@@ -174,177 +182,6 @@ impl App {
         });
     }
 
-    /// Takes in whatever the worker has reported.
-    pub fn receive(&mut self, ctx: &egui::Context) {
-        while let Some(event) = self.worker.poll() {
-            self.handle(ctx, event);
-        }
-    }
-
-    fn handle(&mut self, ctx: &egui::Context, event: Event) {
-        match event {
-            Event::SignedOut => {
-                self.connection = Connection::SignedOut;
-                self.screen = Screen::Onboarding(self.onboarding_form(false));
-            }
-            Event::Authorize { url } => {
-                if matches!(self.connection, Connection::Connecting { .. }) {
-                    ctx.open_url(egui::OpenUrl::new_tab(&url));
-                    self.connection = Connection::Connecting { url: Some(url) };
-                }
-            }
-            Event::Online(account) => self.came_online(account),
-            Event::Offline { message } => self.connection = Connection::Offline(message),
-            Event::Expired { message } => self.expired(message),
-            Event::ConnectFailed { message, keyring } => {
-                self.connection = Connection::SignedOut;
-                let mut form = match std::mem::replace(&mut self.screen, Screen::Main) {
-                    Screen::Onboarding(form) => form,
-                    _ => self.onboarding_form(true),
-                };
-                form.error = Some(message);
-                form.offer_token_file |= keyring;
-                self.screen = Screen::Onboarding(form);
-            }
-            Event::Disconnected { warning } => {
-                self.connection = Connection::SignedOut;
-                self.screen = Screen::Onboarding(self.onboarding_form(false));
-                match warning {
-                    Some(warning) => self.toasts.push(Kind::Error, warning),
-                    None => self.toasts.push(Kind::Info, "Disconnected"),
-                }
-            }
-            Event::ScanProgress {
-                generation,
-                done,
-                total,
-            } => {
-                if generation == self.scan_generation {
-                    self.scan = Scan::Running { done, total };
-                }
-            }
-            Event::Scanned { generation, result } => {
-                if generation != self.scan_generation {
-                    return;
-                }
-                let (files, scan) = match result {
-                    Ok(files) => (files, Scan::Idle),
-                    Err(message) => (Vec::new(), Scan::Failed(message)),
-                };
-                let (catalog, defaults) = (self.catalog(), self.defaults());
-                self.queue
-                    .merge(files, &catalog, defaults, self.config.auto_skip_unreadable);
-                self.scan = scan;
-                self.scroll_to_selection = true;
-            }
-            Event::Memory(memory) => {
-                self.memory = memory;
-                let (catalog, defaults) = (self.catalog(), self.defaults());
-                // Only fills in forms that have no sport yet.
-                for item in &mut self.queue.items {
-                    if item.status.is_open() && item.draft.sport_id.is_none() {
-                        item.draft.adapt(&item.entry, &catalog, defaults);
-                    }
-                }
-            }
-            Event::UploadProgress { key, percent } => {
-                if let Some(item) = self.queue.item_mut(key) {
-                    item.progress = Some(percent);
-                }
-            }
-            Event::UploadFinished { key, result } => self.upload_finished(key, result),
-            Event::FolderPicked { target, path } => {
-                if let Screen::Settings(edited) = &mut self.screen {
-                    match target {
-                        FolderTarget::Source => edited.source_dir = Some(path),
-                        FolderTarget::Uploaded => edited.uploaded_dir = Some(path),
-                    }
-                }
-            }
-            Event::Problem(message) => self.toasts.push(Kind::Error, message),
-        }
-    }
-
-    fn came_online(&mut self, account: Box<Account>) {
-        let changed = self.config.instance_url.as_ref() != Some(&account.instance_url)
-            || self.config.client_id.as_ref() != Some(&account.client_id);
-        let newly = matches!(self.connection, Connection::Connecting { .. });
-        self.config.instance_url = Some(account.instance_url.clone());
-        self.config.client_id = Some(account.client_id.clone());
-        if changed || newly {
-            self.save_config();
-        }
-        if matches!(self.screen, Screen::Onboarding(_)) {
-            self.screen = Screen::Main;
-        }
-        if newly {
-            self.toasts.push(
-                Kind::Success,
-                format!("Connected as {} on {}", account.username, account.instance),
-            );
-        }
-        self.queue.adapt(&account.catalog, self.defaults());
-        self.connection = Connection::Online(account);
-        // Without a folder there is nothing to do yet.
-        if newly && self.config.source_dir.is_none() {
-            self.screen = Screen::Settings(self.config.clone());
-        }
-    }
-
-    fn expired(&mut self, message: String) {
-        self.connection = Connection::SignedOut;
-        let mut form = self.onboarding_form(true);
-        form.error = Some(message);
-        self.screen = Screen::Onboarding(form);
-    }
-
-    fn upload_finished(&mut self, key: u64, result: Result<Uploaded, Failure>) {
-        let Some(item) = self.queue.item_mut(key) else {
-            return;
-        };
-        item.progress = None;
-        let name = item.entry.file_name();
-        match result {
-            Ok(uploaded) => {
-                if uploaded.errors.is_empty() {
-                    item.status = Status::Uploaded;
-                    self.toasts.push(Kind::Success, format!("{name} uploaded"));
-                } else {
-                    let rejected: Vec<String> = uploaded
-                        .errors
-                        .iter()
-                        .map(|(file, reason)| format!("{file}: {reason}"))
-                        .collect();
-                    let message = format!(
-                        "{} workouts imported, not imported: {}",
-                        uploaded.created,
-                        rejected.join("; ")
-                    );
-                    item.status = Status::Partial(message);
-                    self.toasts
-                        .push(Kind::Error, format!("{name} was only partly imported"));
-                }
-                if let Some(path) = uploaded.moved_to {
-                    item.entry.path = path;
-                }
-                if let Some(error) = uploaded.move_error {
-                    self.toasts.push(
-                        Kind::Error,
-                        format!("{name} is uploaded, but was not moved: {error}"),
-                    );
-                }
-            }
-            Err(failure) => {
-                item.status = Status::Failed(failure.message.clone());
-                self.toasts
-                    .push(Kind::Error, format!("{name}: {}", failure.message));
-                if failure.expired {
-                    self.expired(failure.message);
-                }
-            }
-        }
-    }
-
     pub fn apply(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::Select(index) => self.queue.select(index),
@@ -355,6 +192,7 @@ impl App {
             Action::Upload => self.upload(),
             Action::Skip => self.skip(),
             Action::Restore => self.restore(),
+            Action::MarkDone => self.mark_done(),
             Action::Reload => self.start_scan(),
             Action::ToggleDone => {
                 self.queue.show_done = !self.queue.show_done;
@@ -364,11 +202,8 @@ impl App {
             Action::SaveSettings => self.save_settings(ctx),
             Action::CloseSettings => self.screen = Screen::Main,
             Action::Browse(target) => {
-                if let Screen::Settings(edited) = &self.screen {
-                    let start = match target {
-                        FolderTarget::Source => edited.source_dir.clone(),
-                        FolderTarget::Uploaded => edited.uploaded_dir.clone(),
-                    };
+                if let Screen::Settings(edited) = &mut self.screen {
+                    let start = target.setting(edited).clone();
                     self.worker.send(Command::PickFolder { target, start });
                 }
             }
@@ -456,6 +291,24 @@ impl App {
         self.worker.send(Command::Forget { hash });
     }
 
+    fn mark_done(&mut self) {
+        let Some(item) = self.queue.selected_mut() else {
+            return;
+        };
+        if !matches!(item.status, Status::Incomplete(_)) {
+            return;
+        }
+        item.status = Status::Uploaded;
+        let command = Command::Remember {
+            hash: item.entry.hash.clone(),
+            file_name: item.entry.file_name(),
+            disposition: Disposition::Uploaded,
+        };
+        self.worker.send(command);
+        self.queue.advance();
+        self.scroll_to_selection = true;
+    }
+
     fn connect(&mut self) {
         let Screen::Onboarding(form) = &mut self.screen else {
             return;
@@ -500,8 +353,11 @@ impl App {
             || old.uploaded_dir != self.config.uploaded_dir
             || old.auto_skip_unreadable != self.config.auto_skip_unreadable;
         if old.add_stats_to_notes != self.config.add_stats_to_notes {
+            // Boxes the user changed for a file stay as they are.
             for item in &mut self.queue.items {
-                item.draft.add_stats = self.config.add_stats_to_notes;
+                if item.draft.add_stats == old.add_stats_to_notes {
+                    item.draft.add_stats = self.config.add_stats_to_notes;
+                }
             }
         }
         if rescan {
@@ -611,10 +467,7 @@ impl App {
 
     fn main_screen(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let p = palette(ui);
-        let account = match &self.connection {
-            Connection::Online(account) => Some(account),
-            _ => None,
-        };
+        let account = self.connection.account();
         let units = account.map_or_else(Units::default, |a| {
             Units::new(a.imperial_units, a.timezone.as_deref())
         });
@@ -775,10 +628,7 @@ impl eframe::App for App {
         self.top_bar(ui, &mut actions);
 
         let p = palette(ui);
-        let account = match &self.connection {
-            Connection::Online(account) => Some(account.as_ref()),
-            _ => None,
-        };
+        let account = self.connection.account();
         match &mut self.screen {
             Screen::Main => self.main_screen(ui, &mut actions),
             Screen::Onboarding(form) => {

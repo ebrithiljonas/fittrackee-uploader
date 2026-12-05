@@ -138,14 +138,38 @@ fn upload_sends_the_choices_moves_on_and_reports_the_result() {
     test.report(Event::UploadProgress { key, percent: 40 });
     test.report(Event::UploadFinished {
         key,
-        result: Ok(Uploaded {
-            created: 1,
-            errors: Default::default(),
-            moved_to: None,
-            move_error: None,
-        }),
+        result: Ok(Uploaded::default()),
     });
     assert_eq!(test.status(0), Status::Uploaded);
+}
+
+#[test]
+fn an_incomplete_upload_stays_visible_until_accepted() {
+    let mut test = ready();
+    test.press(Key::Enter);
+    test.commands();
+    let key = test.app().queue.items[0].key;
+    test.report(Event::UploadFinished {
+        key,
+        result: Ok(Uploaded {
+            shortfall: Some("1 workout(s) imported, not imported: x".into()),
+            ..Uploaded::default()
+        }),
+    });
+    assert!(matches!(test.status(0), Status::Incomplete(_)));
+    test.press(Key::ArrowUp);
+    // The reason is shown with the file.
+    test.harness
+        .get_by_label("1 workout(s) imported, not imported: x");
+    test.click(&format!("{}  Done", icon::CHECK));
+    assert_eq!(test.status(0), Status::Uploaded);
+    assert!(matches!(
+        test.commands()[..],
+        [Command::Remember {
+            disposition: Disposition::Uploaded,
+            ..
+        }]
+    ));
 }
 
 #[test]
@@ -174,6 +198,23 @@ fn a_failed_upload_can_be_retried_and_an_expired_one_asks_to_reconnect() {
         panic!("expected onboarding")
     };
     assert!(form.secret_saved && form.is_complete());
+
+    // A second upload failing the same way leaves what the user is typing alone.
+    let Screen::Onboarding(form) = &mut test.harness.state_mut().screen else {
+        unreachable!()
+    };
+    form.client_secret = "typed".into();
+    test.report(Event::UploadFinished {
+        key,
+        result: Err(Failure {
+            message: "expired".into(),
+            expired: true,
+        }),
+    });
+    let Screen::Onboarding(form) = &test.app().screen else {
+        panic!("expected onboarding")
+    };
+    assert_eq!(form.client_secret, "typed");
 }
 
 #[test]

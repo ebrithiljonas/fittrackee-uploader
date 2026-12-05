@@ -10,7 +10,11 @@ use super::{
     oauth::{self, App, Pending},
     store::{SecretStore, Secrets, StoreError, TokenSet},
 };
-use crate::api::{ApiClient, ApiError, TokenFuture, TokenSource};
+use crate::{
+    api::{ApiClient, ApiError, TokenFuture, TokenSource},
+    config::Config,
+    instance::InstanceUrl,
+};
 
 /// Tokens are renewed this long before they actually expire.
 const EXPIRY_MARGIN_SECONDS: i64 = 120;
@@ -80,7 +84,7 @@ impl Session {
     /// Resumes a stored connection, if there is one. Does not contact the server.
     pub async fn restore(
         http: reqwest::Client,
-        instance: crate::instance::InstanceUrl,
+        instance: InstanceUrl,
         client_id: String,
         store: Arc<dyn SecretStore>,
     ) -> Result<Option<Arc<Self>>, AuthError> {
@@ -94,6 +98,19 @@ impl Session {
             client_secret: secrets.client_secret,
         };
         Ok(Some(Arc::new(Self::new(http, app, store, secrets.tokens))))
+    }
+
+    /// Resumes the connection named in the configuration, if it names one.
+    pub async fn restore_configured(
+        http: reqwest::Client,
+        config: &Config,
+        store: Arc<dyn SecretStore>,
+    ) -> Result<Option<Arc<Self>>, AuthError> {
+        let (Some(url), Some(client_id)) = (&config.instance_url, &config.client_id) else {
+            return Ok(None);
+        };
+        let instance = InstanceUrl::parse(url).map_err(|e| AuthError::Protocol(e.to_string()))?;
+        Self::restore(http, instance, client_id.clone(), store).await
     }
 
     pub fn app(&self) -> &App {

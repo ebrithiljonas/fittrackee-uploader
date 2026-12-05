@@ -71,21 +71,19 @@ async fn restore_session(
     shared: &Shared,
     config: &Config,
 ) -> Result<Option<Arc<Session>>, Failure> {
-    let (Some(url), Some(client_id)) = (&config.instance_url, &config.client_id) else {
+    if config.instance_url.is_none() || config.client_id.is_none() {
         return Ok(None);
-    };
-    let instance = InstanceUrl::parse(url).map_err(|e| Failure::Other(e.to_string()))?;
+    }
     let store = store(shared, config.allow_token_file).await?;
-    let http = http_client()?;
-    Ok(Session::restore(http, instance, client_id.clone(), store).await?)
+    Ok(Session::restore_configured(http_client()?, config, store).await?)
 }
 
 /// Fetches everything the interface shows and makes the session available to uploads.
 async fn go_online(shared: &Shared, session: Arc<Session>) -> Result<(), Failure> {
     let client = session.client();
     let server = client.server_config().await?;
-    if !server.is_supported() {
-        return Err(Failure::Other(unsupported(&server)));
+    if let Some(reason) = server.unsupported_reason() {
+        return Err(Failure::Other(reason));
     }
     let profile = client.profile().await?;
     let sports = client.sports().await?;
@@ -107,13 +105,6 @@ async fn go_online(shared: &Shared, session: Arc<Session>) -> Result<(), Failure
     });
     shared.outbox.send(Event::Online(Box::new(account)));
     Ok(())
-}
-
-fn unsupported(server: &ServerConfig) -> String {
-    format!(
-        "FitTrackee {} is too old, version 1.4.0 or newer is needed",
-        server.version
-    )
 }
 
 pub async fn restore(shared: Arc<Shared>, config: Config) {
@@ -158,8 +149,8 @@ async fn try_connect(shared: &Shared, request: ConnectRequest) -> Result<(), Fai
     let http = http_client()?;
     // Check the address and the keyring before sending the user to the browser.
     let server = server_config(&http, &instance).await?;
-    if !server.is_supported() {
-        return Err(Failure::Other(unsupported(&server)));
+    if let Some(reason) = server.unsupported_reason() {
+        return Err(Failure::Other(reason));
     }
     let store = store(shared, request.allow_token_file).await?;
     let mut client_secret = request.client_secret.trim().to_owned();

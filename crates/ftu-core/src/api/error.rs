@@ -22,6 +22,16 @@ pub enum ApiError {
 }
 
 impl ApiError {
+    /// Whether a request that changes something may have been carried out despite this error.
+    pub fn outcome_unknown(&self) -> bool {
+        match self {
+            Self::Network(e) => !e.is_connect(),
+            Self::Rejected { status, .. } => matches!(status.as_u16(), 502 | 504),
+            Self::UnexpectedResponse(_) => true,
+            _ => false,
+        }
+    }
+
     /// Whether the same request may succeed later without any change by the user.
     pub fn is_transient(&self) -> bool {
         match self {

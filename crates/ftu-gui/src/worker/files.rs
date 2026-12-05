@@ -13,7 +13,7 @@ use ftu_core::{
     api::ApiError,
     config::Config,
     queue::{self, Disposition, Entry, History},
-    upload::{self, Plan},
+    upload::{self, Job, Outcome, Plan, RunError},
 };
 
 use super::Shared;
@@ -41,22 +41,15 @@ fn memory(history: &History) -> Event {
 }
 
 pub fn publish_memory(shared: &Shared) {
-    let _guard = shared.lock_history();
     if let Some(history) = load_history(shared) {
         shared.outbox.send(memory(&history));
     }
 }
 
-/// Reads the history afresh each time, as the command line tool may use it too. A damaged file is
-/// left alone.
+/// Changes the history. A damaged file is left alone.
 pub fn update_history(shared: &Shared, change: impl FnOnce(&mut History)) {
-    let _guard = shared.lock_history();
-    let Some(mut history) = load_history(shared) else {
-        return;
-    };
-    change(&mut history);
-    match history.save(&shared.dirs.state_file()) {
-        Ok(()) => shared.outbox.send(memory(&history)),
+    match History::update(&shared.dirs.state_file(), change) {
+        Ok(history) => shared.outbox.send(memory(&history)),
         Err(error) => shared.outbox.send(Event::Problem(format!(
             "The upload history could not be saved: {error}"
         ))),
@@ -119,14 +112,11 @@ fn scan(
 
     let mut entries: Vec<Entry> = entries.into_inner().unwrap_or_else(PoisonError::into_inner);
     queue::sort(&mut entries, config.sort);
-    let history = {
-        let _guard = shared.lock_history();
-        load_history(shared).unwrap_or_default()
-    };
+    let history = load_history(shared).unwrap_or_default();
     Some(Ok(entries
         .into_iter()
         .map(|entry| ScannedFile {
-            earlier: history.get(&entry.hash).map(|r| r.disposition),
+            earlier: history.get(&entry.hash).cloned(),
             entry,
         })
         .collect()))
@@ -148,20 +138,6 @@ fn failure(message: impl ToString) -> Failure {
     }
 }
 
-fn api_failure(error: &ApiError) -> Failure {
-    let mut message = error.to_string();
-    // Without an answer there is no telling whether the server acted on the request.
-    if matches!(error, ApiError::Network(e) if !e.is_connect()) {
-        message.push_str(
-            ". The workout may have arrived anyway: check FitTrackee before trying again",
-        );
-    }
-    Failure {
-        message,
-        expired: matches!(error, ApiError::Unauthorized),
-    }
-}
-
 async fn send(shared: &Arc<Shared>, request: UploadRequest) -> Result<Uploaded, Failure> {
     let UploadRequest {
         key,
@@ -179,7 +155,7 @@ async fn send(shared: &Arc<Shared>, request: UploadRequest) -> Result<Uploaded, 
 
     let title = choices.title.trim().to_owned();
     let sport_id = choices.sport_id;
-    let planned = {
+    let plan = {
         let entry = entry.clone();
         let online = online.clone();
         tokio::task::spawn_blocking(move || {
@@ -190,41 +166,52 @@ async fn send(shared: &Arc<Shared>, request: UploadRequest) -> Result<Uploaded, 
         .map_err(failure)?
     };
 
+    let history = shared.dirs.state_file();
+    let job = Job {
+        entry: &entry,
+        plan,
+        sport_id,
+        sport_label: &sport_label,
+        title: &title,
+        config: &config,
+        history: &history,
+        // "Upload again" removes the history entry beforehand.
+        again: false,
+    };
     let progress = shared.outbox.clone();
-    let report = upload::execute(planned, &online.session.client(), move |task| {
+    let outcome = upload::run(job, &online.session.client(), move |task| {
         progress.send(Event::UploadProgress {
             key,
             percent: task.progress,
         });
     })
-    .await
-    .map_err(|e| api_failure(&e))?;
-
-    let shared = shared.clone();
-    tokio::task::spawn_blocking(move || {
-        // Recorded before anything else can fail: the same file must not be uploaded twice.
-        update_history(&shared, |history| {
-            history.record(&entry.hash, &entry.file_name(), Disposition::Uploaded);
-            history.remember_title(&title);
-            history.last_sport_id = Some(sport_id);
-        });
-        let (moved_to, move_error) = if report.is_complete() {
-            match upload::file_away(&entry.path, &sport_label, &title, &config) {
-                Ok(target) => (target, None),
-                Err(error) => (None, Some(error.to_string())),
+    .await;
+    publish_memory(shared);
+    match outcome {
+        Ok(Outcome::SentBefore(record)) => Ok(Uploaded {
+            sent_before: true,
+            shortfall: (record.disposition == Disposition::Incomplete).then_some(record.note),
+            ..Uploaded::default()
+        }),
+        Ok(Outcome::Sent(sent)) => {
+            if let Some(error) = sent.history_error {
+                shared.outbox.send(Event::Problem(format!(
+                    "The upload history could not be saved: {error}"
+                )));
             }
-        } else {
-            (None, None)
-        };
-        Uploaded {
-            created: report.created,
-            errors: report.errors,
-            moved_to,
-            move_error,
+            Ok(Uploaded {
+                sent_before: false,
+                shortfall: sent.report.shortfall(),
+                moved_to: sent.moved_to,
+                move_error: sent.move_error,
+                expired: sent.report.expired,
+            })
         }
-    })
-    .await
-    .map_err(failure)
+        Err(error) => Err(Failure {
+            expired: matches!(error, RunError::Api(ApiError::Unauthorized)),
+            message: error.to_string(),
+        }),
+    }
 }
 
 /// The dialog blocks until closed, so it gets a thread of its own.

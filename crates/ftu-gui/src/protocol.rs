@@ -5,9 +5,8 @@
 use std::{fmt, path::PathBuf};
 
 use ftu_core::{
-    api::models::FileErrors,
     config::Config,
-    queue::{Disposition, Entry},
+    queue::{Disposition, Entry, Record},
     upload::Choices,
 };
 
@@ -47,6 +46,16 @@ pub struct UploadRequest {
 pub enum FolderTarget {
     Source,
     Uploaded,
+}
+
+impl FolderTarget {
+    /// The setting this folder is stored in.
+    pub fn setting(self, config: &mut Config) -> &mut Option<PathBuf> {
+        match self {
+            Self::Source => &mut config.source_dir,
+            Self::Uploaded => &mut config.uploaded_dir,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -102,17 +111,20 @@ pub struct Memory {
 #[derive(Debug, Clone)]
 pub struct ScannedFile {
     pub entry: Entry,
-    pub earlier: Option<Disposition>,
+    pub earlier: Option<Record>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Uploaded {
-    pub created: u32,
-    /// Files of an archive that were not imported.
-    pub errors: FileErrors,
+    /// Nothing was sent, as this content had been sent before.
+    pub sent_before: bool,
+    /// What is missing or unconfirmed.
+    pub shortfall: Option<String>,
     pub moved_to: Option<PathBuf>,
     /// The upload worked but filing the file away did not.
     pub move_error: Option<String>,
+    /// The upload could not be followed to its end because the connection expired.
+    pub expired: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

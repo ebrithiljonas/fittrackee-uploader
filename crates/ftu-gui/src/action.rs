@@ -11,6 +11,8 @@ pub enum Action {
     Skip,
     /// Put a skipped or earlier uploaded file back into the queue.
     Restore,
+    /// Accept an incomplete upload as done.
+    MarkDone,
     Reload,
     ToggleDone,
     OpenSettings,

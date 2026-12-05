@@ -7,7 +7,6 @@ use ftu_core::{
     api::{ApiClient, http_client},
     auth::{SecretStore, Session, open_store},
     config::{AppDirs, Config},
-    instance::InstanceUrl,
 };
 
 pub struct Context {
@@ -32,12 +31,10 @@ impl Context {
     }
 
     pub async fn session(&self) -> Result<Option<Arc<Session>>> {
-        let (Some(url), Some(client_id)) = (&self.config.instance_url, &self.config.client_id)
-        else {
+        if self.config.instance_url.is_none() || self.config.client_id.is_none() {
             return Ok(None);
-        };
-        let instance = InstanceUrl::parse(url)?;
-        Ok(Session::restore(http_client()?, instance, client_id.clone(), self.store()?).await?)
+        }
+        Ok(Session::restore_configured(http_client()?, &self.config, self.store()?).await?)
     }
 
     pub async fn client(&self) -> Result<ApiClient> {

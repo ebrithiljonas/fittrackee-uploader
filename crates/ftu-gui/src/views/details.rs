@@ -155,6 +155,7 @@ fn notices(ui: &mut Ui, item: &Item) {
     }
     match &item.status {
         Status::Failed(reason) => notice(ui, icon::X_CIRCLE, p.danger, reason),
+        Status::Incomplete(reason) => notice(ui, icon::WARNING_CIRCLE, p.warning, reason),
         Status::Uploaded => notice(
             ui,
             icon::CHECK_CIRCLE,
@@ -355,9 +356,20 @@ fn buttons(ui: &mut Ui, item: &Item, online: bool, actions: &mut Vec<Action>) {
                     actions.push(Action::Restore);
                 }
             }
-            Status::Uploaded | Status::Partial(_) => {
+            Status::Uploaded | Status::Incomplete(_) => {
+                let mut again = width;
+                if matches!(item.status, Status::Incomplete(_)) {
+                    again = width - side - theme::SPACE;
+                    let text = format!("{}  Done", icon::CHECK);
+                    if common::secondary_button(ui, true, &text, side)
+                        .on_hover_text("Accept it as it is")
+                        .clicked()
+                    {
+                        actions.push(Action::MarkDone);
+                    }
+                }
                 let text = format!("{}  Upload again", icon::ARROW_COUNTER_CLOCKWISE);
-                if common::secondary_button(ui, true, &text, width)
+                if common::secondary_button(ui, true, &text, again)
                     .on_hover_text("Puts the file back into the queue")
                     .clicked()
                 {

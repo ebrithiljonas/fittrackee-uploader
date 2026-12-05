@@ -80,6 +80,11 @@ Choose the folder with your workouts in the settings. Then, for each file, check
 | `Ctrl+,` | Settings |
 
 Files you uploaded or skipped earlier are hidden; **Show earlier files** brings them back.
+Files are recognised by their content, so a copy or a renamed file is not uploaded twice.
+
+If an upload was only partly imported, or its result was never seen (a lost connection, for
+instance), the file is marked as needing a check. Look at FitTrackee, then choose **Done** or
+**Upload again**.
 
 FitTrackee limits the size of uploads (by default 1 MB per file and 10 files per ZIP archive). Your
 administrator can raise these limits.

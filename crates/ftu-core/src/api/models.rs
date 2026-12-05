@@ -30,6 +30,16 @@ impl ServerConfig {
     pub fn is_supported(&self) -> bool {
         parse_version(&self.version).is_some_and(|v| v >= MINIMUM_VERSION)
     }
+
+    /// What to tell the user if the server is too old.
+    pub fn unsupported_reason(&self) -> Option<String> {
+        (!self.is_supported()).then(|| {
+            format!(
+                "FitTrackee {} is too old, version {}.{} or newer is needed",
+                self.version, MINIMUM_VERSION.0, MINIMUM_VERSION.1
+            )
+        })
+    }
 }
 
 /// Major and minor number of versions such as `1.4.0b2` or `1.10.1`.

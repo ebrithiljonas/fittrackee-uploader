@@ -5,7 +5,7 @@ mod files;
 
 use std::{
     io,
-    sync::{Arc, Mutex, PoisonError, atomic::AtomicU64, mpsc},
+    sync::{Arc, atomic::AtomicU64, mpsc},
     thread,
 };
 
@@ -47,7 +47,6 @@ impl Handle {
             },
             online: RwLock::new(None),
             upload_gate: tokio::sync::Mutex::new(()),
-            history_gate: Mutex::new(()),
             scan_generation: AtomicU64::new(0),
         });
         let mut inbox = remote.commands;
@@ -105,17 +104,7 @@ struct Shared {
     online: RwLock<Option<account::Online>>,
     /// Uploads run one after the other, in the order requested.
     upload_gate: tokio::sync::Mutex<()>,
-    /// The history file is read, changed and written as one step.
-    history_gate: Mutex<()>,
     scan_generation: AtomicU64,
-}
-
-impl Shared {
-    fn lock_history(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.history_gate
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
 }
 
 async fn dispatch(shared: Arc<Shared>, inbox: &mut commands::UnboundedReceiver<Command>) {
