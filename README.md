@@ -1,5 +1,8 @@
 # FitTrackee Uploader
 
+> **Rewrite in progress.** This branch is rewriting the application in Rust for FitTrackee 1.4.0 and newer.
+> The text below describes the previous Python version, which now lives in [`legacy/`](legacy/).
+
 **A companion application for [FitTrackee](https://samr1.github.io/FitTrackee/) to upload your workout files**
 
 With this application you can easily upload your workouts to your FitTrackee instance. Just set a source folder where
@@ -32,7 +35,7 @@ Install the package and all dependencies
 
 ```sh
 cd fittrackee-uploader
-pip install .
+pip install ./legacy
 ```
 
 If you wish to work on or modify the code base then include the `-e` flag.
