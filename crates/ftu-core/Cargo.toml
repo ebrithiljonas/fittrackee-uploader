@@ -1,0 +1,15 @@
+[package]
+name = "ftu-core"
+description = "FitTrackee API client, workout parsing and upload queue"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

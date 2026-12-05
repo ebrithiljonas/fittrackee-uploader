@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/ftu-core", "crates/ftu-cli", "crates/ftu-gui", "xtask"]
+default-members = ["crates/ftu-core", "crates/ftu-cli", "crates/ftu-gui"]
+
+[workspace.package]
+version = "2.0.0-dev"
+edition = "2024"
+rust-version = "1.95"
+license = "LGPL-3.0-only"
+repository = "https://github.com/ebrithiljonas/fittrackee-uploader"
+authors = ["@ebrithiljonas"]
+publish = false
+
+[workspace.dependencies]
+ftu-core = { path = "crates/ftu-core" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Keep debug builds of the UI usable.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+[profile.dev]
+debug = "line-tables-only"
