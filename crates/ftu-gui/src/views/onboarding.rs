@@ -6,6 +6,7 @@ use ftu_core::{auth, instance::InstanceUrl};
 
 use crate::{
     action::Action,
+    protocol::ConnectRequest,
     theme::{self, palette},
     widgets::common,
 };
@@ -15,6 +16,31 @@ pub struct Form {
     pub instance: String,
     pub client_id: String,
     pub client_secret: String,
+    /// A secret for this app is already stored, so it need not be entered again.
+    pub secret_saved: bool,
+    pub allow_token_file: bool,
+    /// Why the last attempt failed.
+    pub error: Option<String>,
+    /// No keyring is available.
+    pub offer_token_file: bool,
+}
+
+impl Form {
+    pub fn is_complete(&self) -> bool {
+        InstanceUrl::parse(&self.instance).is_ok()
+            && !self.client_id.trim().is_empty()
+            && (self.secret_saved || !self.client_secret.trim().is_empty())
+    }
+
+    pub fn request(&self, redirect_port: u16) -> ConnectRequest {
+        ConnectRequest {
+            instance: self.instance.clone(),
+            client_id: self.client_id.clone(),
+            client_secret: self.client_secret.clone(),
+            redirect_port,
+            allow_token_file: self.allow_token_file,
+        }
+    }
 }
 
 fn step(ui: &mut Ui, number: u8, title: &str, add: impl FnOnce(&mut Ui)) {
@@ -41,7 +67,42 @@ fn copy_row(ui: &mut Ui, caption: &str, value: &str) {
     });
 }
 
-pub fn show(ui: &mut Ui, form: &mut Form, redirect_port: u16, actions: &mut Vec<Action>) {
+/// Shown while the user answers in the browser.
+fn waiting_for_browser(ui: &mut Ui, url: Option<&str>, actions: &mut Vec<Action>) {
+    let p = palette(ui);
+    common::card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(18.0));
+            ui.label(RichText::new("Waiting for your browser").font(theme::semibold(14.0)));
+        });
+        ui.label(RichText::new("Sign in to FitTrackee there and allow access.").color(p.muted));
+        ui.horizontal(|ui| {
+            if let Some(url) = url {
+                if ui
+                    .button(format!("{}  Open again", icon::ARROW_SQUARE_OUT))
+                    .clicked()
+                {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+                if ui.button(format!("{}  Copy address", icon::COPY)).clicked() {
+                    ui.ctx().copy_text(url.to_owned());
+                }
+            }
+            if ui.button("Cancel").clicked() {
+                actions.push(Action::CancelConnect);
+            }
+        });
+    });
+}
+
+/// `waiting` is set while an attempt to connect is under way.
+pub fn show(
+    ui: &mut Ui,
+    form: &mut Form,
+    waiting: Option<Option<&str>>,
+    redirect_port: u16,
+    actions: &mut Vec<Action>,
+) {
     let p = palette(ui);
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.vertical_centered(|ui| {
@@ -101,24 +162,48 @@ pub fn show(ui: &mut Ui, form: &mut Form, redirect_port: u16, actions: &mut Vec<
                 step(ui, 3, "Enter what FitTrackee shows you", |ui| {
                     ui.add(
                         TextEdit::singleline(&mut form.client_id)
+                            .id_salt("client_id")
                             .hint_text("Client ID")
                             .desired_width(f32::INFINITY),
                     );
                     ui.add(
                         TextEdit::singleline(&mut form.client_secret)
-                            .hint_text("Client secret")
+                            .id_salt("client_secret")
+                            .hint_text(if form.secret_saved {
+                                "Client secret (leave empty to use the stored one)"
+                            } else {
+                                "Client secret"
+                            })
                             .password(true)
                             .desired_width(f32::INFINITY),
                     );
                 });
 
+                if let Some(error) = &form.error {
+                    common::card(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icon::WARNING).color(p.danger));
+                            ui.add(egui::Label::new(error).wrap());
+                        });
+                        if form.offer_token_file {
+                            ui.checkbox(
+                                &mut form.allow_token_file,
+                                "Keep tokens in an unencrypted private file instead",
+                            );
+                        }
+                    });
+                }
+
                 ui.add_space(6.0);
-                let complete = instance.is_ok()
-                    && !form.client_id.trim().is_empty()
-                    && !form.client_secret.trim().is_empty();
-                let text = format!("{}  Connect in the browser", icon::PLUGS_CONNECTED);
-                if common::primary_button(ui, complete, &text, ui.available_width()).clicked() {
-                    actions.push(Action::Connect);
+                match waiting {
+                    Some(url) => waiting_for_browser(ui, url, actions),
+                    None => {
+                        let text = format!("{}  Connect in the browser", icon::PLUGS_CONNECTED);
+                        let width = ui.available_width();
+                        if common::primary_button(ui, form.is_complete(), &text, width).clicked() {
+                            actions.push(Action::Connect);
+                        }
+                    }
                 }
             });
             ui.add_space(24.0);

@@ -8,7 +8,7 @@ use ftu_core::config::{Config, SortOrder, Theme};
 
 use crate::{
     action::Action,
-    demo::Account,
+    protocol::{Account, FolderTarget},
     theme::{self, palette},
     widgets::common,
 };
@@ -48,7 +48,34 @@ fn folder_row(
     });
 }
 
-pub fn show(ui: &mut Ui, config: &mut Config, account: &Account, actions: &mut Vec<Action>) {
+/// What keeps these settings from being saved.
+pub fn problem(config: &Config) -> Option<&'static str> {
+    if config.move_after_upload {
+        match &config.uploaded_dir {
+            None => return Some("Choose a folder for uploaded files."),
+            Some(uploaded) if Some(uploaded) == config.source_dir.as_ref() => {
+                return Some("Uploaded files cannot be moved into the source folder itself.");
+            }
+            Some(uploaded) if !uploaded.is_dir() => {
+                return Some("The folder for uploaded files does not exist.");
+            }
+            Some(_) => {}
+        }
+    }
+    let tiles = &config.tile_url;
+    let valid = (tiles.starts_with("https://") || tiles.starts_with("http://"))
+        && ["{z}", "{x}", "{y}"]
+            .iter()
+            .all(|part| tiles.contains(part));
+    (!valid).then_some("The map tile address needs http(s) and {z}, {x} and {y}.")
+}
+
+pub fn show(
+    ui: &mut Ui,
+    config: &mut Config,
+    account: Option<&Account>,
+    actions: &mut Vec<Action>,
+) {
     let p = palette(ui);
     egui::Panel::bottom("settings_actions")
         .resizable(false)
@@ -90,11 +117,15 @@ pub fn show(ui: &mut Ui, config: &mut Config, account: &Account, actions: &mut V
         });
 }
 
-fn body(ui: &mut Ui, config: &mut Config, account: &Account, actions: &mut Vec<Action>) {
+fn body(ui: &mut Ui, config: &mut Config, account: Option<&Account>, actions: &mut Vec<Action>) {
     let p = palette(ui);
     section(ui, icon::USER_CIRCLE, "Account", |ui| {
         ui.horizontal(|ui| {
-            ui.label(format!("{} on {}", account.username, account.instance));
+            ui.label(match (account, &config.instance_url) {
+                (Some(account), _) => format!("{} on {}", account.username, account.instance),
+                (None, Some(url)) => format!("Not connected to {url}"),
+                (None, None) => "Not connected".to_owned(),
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .button(format!("{}  Disconnect", icon::SIGN_OUT))
@@ -111,7 +142,7 @@ fn body(ui: &mut Ui, config: &mut Config, account: &Account, actions: &mut Vec<A
             ui,
             "Source folder",
             &mut config.source_dir,
-            Action::BrowseSourceFolder,
+            Action::Browse(FolderTarget::Source),
             actions,
         );
         ui.checkbox(&mut config.recursive, "Include sub-folders");
@@ -136,7 +167,7 @@ fn body(ui: &mut Ui, config: &mut Config, account: &Account, actions: &mut Vec<A
                 ui,
                 "Folder for uploaded files",
                 &mut config.uploaded_dir,
-                Action::BrowseUploadedFolder,
+                Action::Browse(FolderTarget::Uploaded),
                 actions,
             );
             ui.checkbox(

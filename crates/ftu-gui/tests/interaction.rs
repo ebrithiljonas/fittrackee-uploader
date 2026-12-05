@@ -1,112 +1,341 @@
-//! Drives the interface like a user, without a window or GPU.
+//! Drives the interface like a user, without a window, GPU, network or worker.
 
 #![allow(clippy::unwrap_used)]
 
-use eframe::egui::{self, Key};
+mod support;
+
+use std::cell::RefCell;
+
+use eframe::egui::{self, Key, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
+use egui_phosphor::regular as icon;
+use ftu_core::queue::Disposition;
 use ftu_gui::{
-    app::{App, Options, Screen},
+    app::{App, Connection, Options, Screen},
     model::Status,
+    protocol::{Command, Event, Failure, Uploaded},
+    worker::Remote,
 };
 
-fn harness() -> Harness<'static, App> {
-    let mut harness = Harness::builder()
+struct Test {
+    harness: Harness<'static, App>,
+    remote: Remote,
+}
+
+fn start(options: Options) -> Test {
+    let remote = std::rc::Rc::new(RefCell::new(None));
+    let slot = remote.clone();
+    let harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
-        .build_eframe(|cc| App::new(&cc.egui_ctx, Options::default()));
-    harness.run_steps(3);
-    harness
+        .build_eframe(move |cc| {
+            let (app, remote) = support::app(&cc.egui_ctx, options);
+            *slot.borrow_mut() = Some(remote);
+            app
+        });
+    let remote = remote.borrow_mut().take().unwrap();
+    Test { harness, remote }
 }
 
-fn status(harness: &Harness<'_, App>, index: usize) -> Status {
-    harness.state().workspace.queue.items[index].status.clone()
+/// Connected, with the fixtures in the queue and nothing left in the command channel.
+fn ready() -> Test {
+    let mut test = start(Options {
+        config: support::config(),
+        ..Options::default()
+    });
+    support::populate(&test.remote);
+    test.run();
+    test.commands();
+    test
 }
 
-fn selected(harness: &Harness<'_, App>) -> usize {
-    harness.state().workspace.queue.selected
+impl Test {
+    fn run(&mut self) {
+        self.harness.run_steps(3);
+    }
+
+    fn app(&self) -> &App {
+        self.harness.state()
+    }
+
+    fn status(&self, index: usize) -> Status {
+        self.app().queue.items[index].status.clone()
+    }
+
+    fn commands(&mut self) -> Vec<Command> {
+        support::commands(&mut self.remote)
+    }
+
+    fn report(&mut self, event: Event) {
+        self.remote.events.send(event).unwrap();
+        self.run();
+    }
+
+    fn press(&mut self, key: Key) {
+        self.harness.key_press(key);
+        self.run();
+    }
+
+    fn click(&mut self, label: &str) {
+        self.harness.get_by_label(label).click();
+        self.run();
+    }
+
+    /// The title field of the upload form.
+    fn type_title(&mut self, text: &str) {
+        let field = || Role::TextInput;
+        self.harness.get_by_role(field()).focus();
+        self.run();
+        self.harness.get_by_role(field()).type_text(text);
+        self.run();
+    }
+}
+
+fn upload_label() -> String {
+    format!("{}  Upload", icon::UPLOAD_SIMPLE)
 }
 
 #[test]
-fn upload_button_moves_on_to_the_next_file() {
-    let mut harness = harness();
-    let upload = format!("{}  Upload", egui_phosphor::regular::UPLOAD_SIMPLE);
-    harness.get_by_label(&upload).click();
-    harness.run_steps(3);
-    assert_eq!(status(&harness, 0), Status::Uploaded);
-    assert_eq!(selected(&harness), 1);
+fn starting_up_resumes_the_connection_and_scans() {
+    let mut test = start(Options {
+        config: support::config(),
+        ..Options::default()
+    });
+    test.run();
+    let commands = test.commands();
+    assert!(matches!(commands[0], Command::Restore(_)), "{commands:?}");
+    assert!(matches!(commands[1], Command::Scan { generation: 1, .. }));
 }
 
 #[test]
-fn keyboard_skips_selects_and_uploads() {
-    let mut harness = harness();
-    harness.key_press(Key::S);
-    harness.run_steps(3);
-    assert_eq!(status(&harness, 0), Status::Skipped);
-    harness.key_press(Key::ArrowDown);
-    harness.run_steps(3);
-    assert_eq!(selected(&harness), 2);
-    harness.key_press(Key::Enter);
-    harness.run_steps(3);
-    assert_eq!(status(&harness, 2), Status::Uploaded);
+fn a_first_start_shows_onboarding() {
+    let mut test = start(Options::default());
+    test.run();
+    assert!(matches!(test.app().screen, Screen::Onboarding(_)));
+    assert!(
+        !test
+            .commands()
+            .iter()
+            .any(|c| matches!(c, Command::Restore(_)))
+    );
+}
+
+#[test]
+fn upload_sends_the_choices_moves_on_and_reports_the_result() {
+    let mut test = ready();
+    test.type_title("Sunday spin");
+    test.click(&upload_label());
+    assert_eq!(test.status(0), Status::Uploading);
+    assert_eq!(test.app().queue.selected, 1);
+    let commands = test.commands();
+    let [Command::Upload(request)] = commands.as_slice() else {
+        panic!("{commands:?}")
+    };
+    assert_eq!(request.choices.sport_id, 5);
+    assert_eq!(request.choices.title, "Sunday spin");
+    assert_eq!(request.choices.equipment_ids, Some(vec!["s1".to_owned()]));
+
+    let key = request.key;
+    test.report(Event::UploadProgress { key, percent: 40 });
+    test.report(Event::UploadFinished {
+        key,
+        result: Ok(Uploaded {
+            created: 1,
+            errors: Default::default(),
+            moved_to: None,
+            move_error: None,
+        }),
+    });
+    assert_eq!(test.status(0), Status::Uploaded);
+}
+
+#[test]
+fn a_failed_upload_can_be_retried_and_an_expired_one_asks_to_reconnect() {
+    let mut test = ready();
+    test.press(Key::Enter);
+    let key = test.app().queue.items[0].key;
+    test.report(Event::UploadFinished {
+        key,
+        result: Err(Failure {
+            message: "invalid file".into(),
+            expired: false,
+        }),
+    });
+    assert_eq!(test.status(0), Status::Failed("invalid file".into()));
+    assert!(matches!(test.app().screen, Screen::Main));
+
+    test.report(Event::UploadFinished {
+        key,
+        result: Err(Failure {
+            message: "expired".into(),
+            expired: true,
+        }),
+    });
+    let Screen::Onboarding(form) = &test.app().screen else {
+        panic!("expected onboarding")
+    };
+    assert!(form.secret_saved && form.is_complete());
+}
+
+#[test]
+fn nothing_can_be_uploaded_while_offline() {
+    let mut test = ready();
+    test.report(Event::Offline {
+        message: "no network".into(),
+    });
+    test.press(Key::Enter);
+    assert_eq!(test.status(0), Status::Pending);
+    test.click(&format!("{}  Retry", icon::ARROWS_CLOCKWISE));
+    assert!(matches!(test.app().connection, Connection::Restoring));
+    assert!(matches!(test.commands()[..], [Command::Restore(_)]));
+}
+
+#[test]
+fn skipping_is_remembered_and_can_be_undone() {
+    let mut test = ready();
+    test.press(Key::S);
+    assert_eq!(test.status(0), Status::Skipped);
+    assert!(matches!(
+        test.commands()[..],
+        [Command::Remember {
+            disposition: Disposition::Skipped,
+            ..
+        }]
+    ));
+    test.press(Key::ArrowUp);
+    test.click(&format!("{}  Restore", icon::ARROW_COUNTER_CLOCKWISE));
+    assert_eq!(test.status(0), Status::Pending);
+    assert!(matches!(test.commands()[..], [Command::Forget { .. }]));
+}
+
+#[test]
+fn earlier_files_are_hidden_until_asked_for() {
+    let mut test = ready();
+    assert_eq!(test.app().queue.hidden_count(), 2);
+    assert!(test.harness.query_by_label_contains("run.tcx").is_none());
+    test.click(&format!("{}  Show 2 earlier file(s)", icon::EYE));
+    test.harness.get_by_label_contains("run.tcx");
 }
 
 #[test]
 fn clicking_a_file_selects_it_and_unreadable_ones_cannot_be_uploaded() {
-    let mut harness = harness();
-    harness.get_by_label_contains("broken.gpx").click();
-    harness.run_steps(3);
-    assert_eq!(selected(&harness), 6);
-    harness.key_press(Key::Enter);
-    harness.run_steps(3);
-    assert_eq!(status(&harness, 6), Status::Pending);
+    let mut test = ready();
+    test.harness.get_by_label_contains("broken.gpx").click();
+    test.run();
+    assert_eq!(test.app().queue.selected, 6);
+    test.press(Key::Enter);
+    assert_eq!(test.status(6), Status::Pending);
 }
 
 #[test]
 fn typing_a_title_does_not_trigger_shortcuts_and_enter_submits() {
-    let mut harness = harness();
-    harness
-        .get_by_role(egui::accesskit::Role::TextInput)
-        .focus();
-    harness.run_steps(2);
-    harness.key_press(Key::S);
-    harness
-        .get_by_role(egui::accesskit::Role::TextInput)
-        .type_text("Sunday spin");
-    harness.run_steps(3);
-    assert_eq!(status(&harness, 0), Status::Pending);
-    harness.key_press(Key::Enter);
-    harness.run_steps(3);
-    assert_eq!(status(&harness, 0), Status::Uploaded);
-    assert_eq!(harness.state().workspace.recent_titles[0], "Sunday spin");
+    let mut test = ready();
+    test.harness.get_by_role(Role::TextInput).focus();
+    test.run();
+    test.press(Key::S);
+    assert_eq!(test.status(0), Status::Pending);
+    test.type_title("Sunday spin");
+    test.press(Key::Enter);
+    assert_eq!(test.status(0), Status::Uploading);
 }
 
 #[test]
 fn settings_are_only_applied_on_save() {
-    let mut harness = harness();
-    harness.get_by_label("Settings (Ctrl+,)").click();
-    harness.run_steps(3);
-    harness.get_by_label("Include sub-folders").click();
-    harness.run_steps(3);
-    harness.get_by_label("Cancel").click();
-    harness.run_steps(3);
-    assert!(matches!(harness.state().screen, Screen::Main));
-    assert!(!harness.state().config.recursive);
+    let mut test = ready();
+    test.click("Settings (Ctrl+,)");
+    test.click("Include sub-folders");
+    test.click("Cancel");
+    assert!(matches!(test.app().screen, Screen::Main));
+    assert!(!test.app().config.recursive);
+    assert!(test.commands().is_empty());
 
-    harness.get_by_label("Settings (Ctrl+,)").click();
-    harness.run_steps(3);
-    harness.get_by_label("Include sub-folders").click();
-    harness.run_steps(3);
-    harness.get_by_label("Save").click();
-    harness.run_steps(3);
-    assert!(harness.state().config.recursive);
+    test.click("Settings (Ctrl+,)");
+    test.click("Include sub-folders");
+    test.click("Save");
+    assert!(test.app().config.recursive);
+    let commands = test.commands();
+    assert!(matches!(
+        commands[..],
+        [Command::SaveConfig(_), Command::Scan { generation: 2, .. }]
+    ));
 }
 
 #[test]
-fn disconnecting_leads_to_onboarding() {
-    let mut harness = harness();
-    harness.get_by_label("Settings (Ctrl+,)").click();
-    harness.run_steps(3);
-    harness.get_by_label_contains("Disconnect").click();
-    harness.run_steps(3);
-    assert!(matches!(harness.state().screen, Screen::Onboarding(_)));
-    harness.get_by_label_contains("Connect to FitTrackee");
+fn moving_files_needs_a_folder() {
+    let mut test = ready();
+    test.click("Settings (Ctrl+,)");
+    test.click("Move the file to another folder");
+    test.click("Save");
+    assert!(matches!(test.app().screen, Screen::Settings(_)));
+    assert!(test.commands().is_empty());
+}
+
+#[test]
+fn a_broken_configuration_is_never_overwritten() {
+    let mut test = start(Options {
+        config: support::config(),
+        config_problem: Some("config.toml is not valid".into()),
+        ..Options::default()
+    });
+    support::populate(&test.remote);
+    test.run();
+    test.commands();
+    test.click("Settings (Ctrl+,)");
+    test.click("Include sub-folders");
+    test.click("Save");
+    assert!(
+        !test
+            .commands()
+            .iter()
+            .any(|c| matches!(c, Command::SaveConfig(_)))
+    );
+}
+
+#[test]
+fn disconnecting_leads_to_onboarding_and_back() {
+    let mut test = ready();
+    test.click("Settings (Ctrl+,)");
+    test.click(&format!("{}  Disconnect", icon::SIGN_OUT));
+    assert!(matches!(test.commands()[..], [Command::Disconnect(_)]));
+    test.report(Event::Disconnected { warning: None });
+    test.harness.get_by_label_contains("Connect to FitTrackee");
+
+    // The secret was removed with the connection, so it has to be entered again.
+    let Screen::Onboarding(form) = &mut test.harness.state_mut().screen else {
+        panic!("expected onboarding")
+    };
+    assert!(!form.is_complete());
+    form.client_secret = "secret".into();
+    test.run();
+    test.click(&format!(
+        "{}  Connect in the browser",
+        icon::PLUGS_CONNECTED
+    ));
+    assert!(matches!(test.commands()[..], [Command::Connect(_)]));
+    test.click("Cancel");
+    assert!(matches!(test.commands()[..], [Command::CancelConnect]));
+}
+
+#[test]
+fn a_missing_keyring_offers_the_token_file() {
+    let mut test = ready();
+    test.report(Event::ConnectFailed {
+        message: "no system keyring".into(),
+        keyring: true,
+    });
+    test.click("Keep tokens in an unencrypted private file instead");
+    let Screen::Onboarding(form) = &test.app().screen else {
+        panic!("expected onboarding")
+    };
+    assert!(form.allow_token_file);
+}
+
+#[test]
+fn results_of_an_outdated_scan_are_ignored() {
+    let mut test = ready();
+    test.press(Key::ArrowDown);
+    test.report(Event::Scanned {
+        generation: 99,
+        result: Ok(Vec::new()),
+    });
+    assert_eq!(test.app().queue.items.len(), 8);
 }

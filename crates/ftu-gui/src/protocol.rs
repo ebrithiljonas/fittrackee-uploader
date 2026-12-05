@@ -1,0 +1,174 @@
+//! Messages between the interface and the background worker. The interface only changes state and
+//! sends [`Command`]s; everything that may block happens on the other side and comes back as an
+//! [`Event`].
+
+use std::{fmt, path::PathBuf};
+
+use ftu_core::{
+    api::models::FileErrors,
+    config::Config,
+    queue::{Disposition, Entry},
+    upload::Choices,
+};
+
+use crate::model::Catalog;
+
+/// What the user entered to connect.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ConnectRequest {
+    pub instance: String,
+    pub client_id: String,
+    /// Empty to use the secret stored earlier for this app.
+    pub client_secret: String,
+    pub redirect_port: u16,
+    pub allow_token_file: bool,
+}
+
+impl fmt::Debug for ConnectRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectRequest")
+            .field("instance", &self.instance)
+            .field("client_id", &self.client_id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct UploadRequest {
+    pub key: u64,
+    pub entry: Entry,
+    pub choices: Choices,
+    pub sport_label: String,
+    /// Decides what happens to the file afterwards.
+    pub config: Config,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderTarget {
+    Source,
+    Uploaded,
+}
+
+#[derive(Debug)]
+pub enum Command {
+    /// Resume the connection named in the configuration.
+    Restore(Config),
+    Connect(ConnectRequest),
+    CancelConnect,
+    Disconnect(Config),
+    SaveConfig(Config),
+    /// Read the source folder. Results carry the generation, so outdated ones can be ignored.
+    Scan {
+        config: Config,
+        generation: u64,
+    },
+    Upload(Box<UploadRequest>),
+    /// Remember a decision about a file across restarts.
+    Remember {
+        hash: String,
+        file_name: String,
+        disposition: Disposition,
+    },
+    Forget {
+        hash: String,
+    },
+    PickFolder {
+        target: FolderTarget,
+        start: Option<PathBuf>,
+    },
+}
+
+/// The connected account and what it offers.
+#[derive(Debug, Clone)]
+pub struct Account {
+    /// Address as stored in the configuration.
+    pub instance_url: String,
+    /// Short form for display.
+    pub instance: String,
+    pub client_id: String,
+    pub username: String,
+    pub timezone: Option<String>,
+    pub imperial_units: bool,
+    pub catalog: Catalog,
+}
+
+/// What survived from earlier uploads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Memory {
+    pub recent_titles: Vec<String>,
+    pub last_sport_id: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScannedFile {
+    pub entry: Entry,
+    pub earlier: Option<Disposition>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Uploaded {
+    pub created: u32,
+    /// Files of an archive that were not imported.
+    pub errors: FileErrors,
+    pub moved_to: Option<PathBuf>,
+    /// The upload worked but filing the file away did not.
+    pub move_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub message: String,
+    /// The connection has to be authorized again.
+    pub expired: bool,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    /// There is no stored connection.
+    SignedOut,
+    /// The browser has to be opened at this address.
+    Authorize {
+        url: String,
+    },
+    Online(Box<Account>),
+    /// A stored connection exists but cannot be used right now.
+    Offline {
+        message: String,
+    },
+    /// The stored connection is no longer accepted.
+    Expired {
+        message: String,
+    },
+    ConnectFailed {
+        message: String,
+        /// No keyring is available, so the user may allow the token file.
+        keyring: bool,
+    },
+    Disconnected {
+        warning: Option<String>,
+    },
+    ScanProgress {
+        generation: u64,
+        done: usize,
+        total: usize,
+    },
+    Scanned {
+        generation: u64,
+        result: Result<Vec<ScannedFile>, String>,
+    },
+    Memory(Memory),
+    UploadProgress {
+        key: u64,
+        percent: u8,
+    },
+    UploadFinished {
+        key: u64,
+        result: Result<Uploaded, Failure>,
+    },
+    FolderPicked {
+        target: FolderTarget,
+        path: PathBuf,
+    },
+    /// Something went wrong that is not tied to any of the above.
+    Problem(String),
+}

@@ -7,11 +7,13 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::{path::PathBuf, time::Duration};
+mod support;
+
+use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 use eframe::egui;
 use egui_kittest::{Harness, kittest::Queryable};
-use ftu_core::config::Theme;
+use ftu_core::config::{Config, Theme};
 use ftu_gui::{
     app::{App, Options, Screen},
     views::onboarding::Form,
@@ -25,10 +27,16 @@ fn render(
     prepare: impl FnOnce(&mut Harness<'_, App>),
 ) {
     let options = Options {
+        config: Config {
+            theme,
+            ..support::config()
+        },
         online: true,
         tile_cache: Some(directory.join("tile-cache")),
-        theme,
+        config_problem: None,
     };
+    let remote = Rc::new(RefCell::new(None));
+    let slot = remote.clone();
     let mut harness = Harness::builder()
         .with_size(egui::Vec2::from(size))
         .with_pixels_per_point(1.0)
@@ -38,7 +46,12 @@ fn render(
             _ => egui::Theme::Dark,
         })
         .wgpu()
-        .build_eframe(|cc| App::new(&cc.egui_ctx, options));
+        .build_eframe(move |cc| {
+            let (app, remote) = support::app(&cc.egui_ctx, options);
+            support::populate(&remote);
+            *slot.borrow_mut() = Some(remote);
+            app
+        });
     harness.run_steps(4);
     prepare(&mut harness);
     // Give map tiles time to arrive.
@@ -62,10 +75,10 @@ fn screenshots() {
     render(&directory, "1-main-dark", Theme::Dark, wide, |_| {});
     render(&directory, "2-main-light", Theme::Light, wide, |_| {});
     render(&directory, "3-no-gps-dark", Theme::Dark, wide, |h| {
-        h.state_mut().workspace.queue.select(2);
+        h.state_mut().queue.select(2);
     });
     render(&directory, "4-title-suggestions", Theme::Light, wide, |h| {
-        h.state_mut().workspace.queue.select(1);
+        h.state_mut().queue.select(1);
         h.run_steps(2);
         h.get_by_role(egui::accesskit::Role::TextInput).focus();
         h.run_steps(2);
@@ -89,7 +102,7 @@ fn screenshots() {
         Theme::Dark,
         [940.0, 600.0],
         |h| {
-            h.state_mut().workspace.queue.select(3);
+            h.state_mut().queue.select(3);
         },
     );
 }

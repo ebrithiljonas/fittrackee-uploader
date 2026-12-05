@@ -1,5 +1,7 @@
 //! The list of files on the left.
 
+use std::path::Path;
+
 use eframe::egui::{
     self, Align, CornerRadius, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Ui, vec2,
 };
@@ -7,6 +9,7 @@ use egui_phosphor::regular as icon;
 
 use crate::{
     action::Action,
+    app::Scan,
     format::Units,
     model::{Item, Queue, Status},
     theme::{self, Palette, palette},
@@ -15,14 +18,18 @@ use crate::{
 
 const ROW_HEIGHT: f32 = 56.0;
 
-pub fn show(
-    ui: &mut Ui,
-    queue: &Queue,
-    units: Units,
-    scroll_to_selection: bool,
-    actions: &mut Vec<Action>,
-) {
+#[derive(Debug)]
+pub struct View<'a> {
+    pub queue: &'a Queue,
+    pub scan: &'a Scan,
+    pub folder: Option<&'a Path>,
+    pub units: Units,
+    pub scroll_to_selection: bool,
+}
+
+pub fn show(ui: &mut Ui, view: &View<'_>, actions: &mut Vec<Action>) {
     let p = palette(ui);
+    let queue = view.queue;
     ui.horizontal(|ui| {
         ui.label(RichText::new("Queue").font(theme::semibold(15.0)));
         common::pill(ui, format!("{} to go", queue.open_count()), p.accent);
@@ -32,42 +39,99 @@ pub fn show(
             }
         });
     });
+    if let Some(folder) = view.folder {
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!("{}  {}", icon::FOLDER_OPEN, folder.display()))
+                    .size(11.5)
+                    .color(p.muted),
+            )
+            .truncate(),
+        );
+    }
+    match view.scan {
+        Scan::Running { done, total } => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(14.0));
+                ui.label(RichText::new(format!("Reading {done} / {total}")).color(p.muted));
+            });
+        }
+        Scan::Failed(message) => {
+            ui.add(egui::Label::new(RichText::new(message).color(p.danger)).wrap());
+        }
+        Scan::Idle => {}
+    }
     ui.add_space(4.0);
 
-    if queue.items.is_empty() {
-        common::empty_state(
-            ui,
-            icon::FOLDER_OPEN,
-            "No files",
-            "Choose a source folder in the settings.",
-        );
+    if view.folder.is_none() {
+        if ui
+            .button(format!("{}  Choose a folder", icon::GEAR_SIX))
+            .clicked()
+        {
+            actions.push(Action::OpenSettings);
+        }
         return;
     }
 
-    egui::ScrollArea::vertical()
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            for (index, item) in queue.items.iter().enumerate() {
-                let response = row(ui, &p, item, units, index == queue.selected);
-                if response.clicked() {
-                    actions.push(Action::Select(index));
+    let hidden = queue.hidden_count();
+    if hidden > 0 {
+        egui::Panel::bottom("done_toggle")
+            .resizable(false)
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6)))
+            .show(ui, |ui| {
+                let text = if queue.show_done {
+                    format!("{}  Hide earlier files", icon::EYE_SLASH)
+                } else {
+                    format!("{}  Show {hidden} earlier file(s)", icon::EYE)
+                };
+                if ui.button(text).clicked() {
+                    actions.push(Action::ToggleDone);
                 }
-                if scroll_to_selection && index == queue.selected {
-                    response.scroll_to_me(None);
+            });
+    }
+
+    let visible: Vec<usize> = queue.visible().collect();
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new())
+        .show(ui, |ui| {
+            // Only the rows in view are laid out, as a watch can hold thousands of files.
+            let mut area = egui::ScrollArea::vertical().auto_shrink(false);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            if view.scroll_to_selection
+                && let Some(position) = visible.iter().position(|&i| i == queue.selected)
+            {
+                let row = ROW_HEIGHT + 4.0;
+                let top = position as f32 * row;
+                let height = ui.available_height();
+                let id = ui.make_persistent_id(egui::Id::unique("queue_offset"));
+                let offset = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+                if top < offset {
+                    area = area.vertical_scroll_offset(top);
+                } else if top + row > offset + height {
+                    area = area.vertical_scroll_offset(top + row - height);
                 }
             }
+            let output = area.show_rows(ui, ROW_HEIGHT, visible.len(), |ui, range| {
+                for &index in &visible[range] {
+                    let item = &queue.items[index];
+                    let response = row(ui, &p, item, view.units, index == queue.selected);
+                    if response.clicked() {
+                        actions.push(Action::Select(index));
+                    }
+                }
+            });
+            let id = ui.make_persistent_id(egui::Id::unique("queue_offset"));
+            ui.data_mut(|d| d.insert_temp(id, output.state.unclamped_offset().y));
         });
 }
 
 fn status_icon(p: &Palette, item: &Item) -> (&'static str, egui::Color32, &'static str) {
-    if item.entry.preview.is_err() {
-        return (icon::WARNING, p.danger, "Unreadable");
-    }
     match item.status {
+        Status::Pending if item.entry.preview.is_err() => (icon::WARNING, p.danger, "Unreadable"),
         Status::Pending => (icon::CIRCLE, p.muted, "Waiting"),
         Status::Uploading => (icon::CIRCLE_NOTCH, p.accent, "Uploading"),
         Status::Uploaded => (icon::CHECK_CIRCLE, p.success, "Uploaded"),
+        Status::Partial(_) => (icon::WARNING_CIRCLE, p.warning, "Partly imported"),
         Status::Skipped => (icon::SKIP_FORWARD, p.muted, "Skipped"),
         Status::Failed(_) => (icon::X_CIRCLE, p.danger, "Failed"),
     }
@@ -106,8 +170,7 @@ fn row(ui: &mut Ui, p: &Palette, item: &Item, units: Units, selected: bool) -> e
 
     let quiet = matches!(item.status, Status::Uploaded | Status::Skipped);
     let title_color = if quiet { p.muted } else { p.text };
-    let date = item.entry.date();
-    let title = match date {
+    let title = match item.entry.date() {
         Some(date) if item.entry.summary().is_some() => {
             format!("{} · {}", units.day(date), units.clock(date))
         }
@@ -134,7 +197,7 @@ fn row(ui: &mut Ui, p: &Palette, item: &Item, units: Units, selected: bool) -> e
     };
 
     let text_rect = Rect::from_min_max(rect.min + vec2(38.0, 9.0), rect.max - vec2(8.0, 6.0));
-    let painter = ui.painter_at(text_rect);
+    let painter = ui.painter_at(text_rect.intersect(ui.clip_rect()));
     painter.text(
         text_rect.left_top(),
         egui::Align2::LEFT_TOP,

@@ -19,19 +19,21 @@ use crate::{
 
 const SUGGESTIONS: usize = 5;
 
+/// What the form needs besides the item itself.
+#[derive(Debug)]
+pub struct Context<'a> {
+    pub catalog: &'a Catalog,
+    pub online: bool,
+    pub recent_titles: &'a [String],
+    pub units: Units,
+}
+
 /// The buttons stay visible at the bottom however long the form gets.
-pub fn show(
-    ui: &mut Ui,
-    item: &mut Item,
-    catalog: &Catalog,
-    recent_titles: &[String],
-    units: Units,
-    actions: &mut Vec<Action>,
-) {
+pub fn show(ui: &mut Ui, item: &mut Item, context: &Context<'_>, actions: &mut Vec<Action>) {
     egui::Panel::bottom("upload_actions")
         .resizable(false)
         .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 10)))
-        .show(ui, |ui| buttons(ui, item, actions));
+        .show(ui, |ui| buttons(ui, item, context.online, actions));
 
     egui::CentralPanel::default()
         .frame(egui::Frame::new())
@@ -39,19 +41,17 @@ pub fn show(
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    header(ui, item, units);
+                    header(ui, item, context.units);
                     if let Some(summary) = item.entry.summary() {
-                        stats(ui, summary, units);
+                        stats(ui, summary, context.units);
                     }
                     notices(ui, item);
                     if item.entry.preview.is_ok() {
                         ui.add_space(6.0);
-                        ui.add_enabled_ui(
-                            item.status.is_open() || item.status == Status::Skipped,
-                            |ui| {
-                                form(ui, &mut item.draft, catalog, recent_titles, actions);
-                            },
-                        );
+                        let editable = item.status.is_open() || item.status == Status::Skipped;
+                        ui.add_enabled_ui(editable, |ui| {
+                            form(ui, &mut item.draft, context, actions);
+                        });
                     }
                 });
         });
@@ -165,13 +165,8 @@ fn notices(ui: &mut Ui, item: &Item) {
     }
 }
 
-fn form(
-    ui: &mut Ui,
-    draft: &mut Draft,
-    catalog: &Catalog,
-    recent_titles: &[String],
-    actions: &mut Vec<Action>,
-) {
+fn form(ui: &mut Ui, draft: &mut Draft, context: &Context<'_>, actions: &mut Vec<Action>) {
+    let catalog = context.catalog;
     let width = ui.available_width();
 
     let label = common::section_label(ui, "Sport");
@@ -185,7 +180,7 @@ fn form(
 
     ui.add_space(4.0);
     common::section_label(ui, "Title");
-    title_input(ui, draft, recent_titles, actions);
+    title_input(ui, draft, context.recent_titles, actions);
 
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -347,39 +342,54 @@ fn title_input(ui: &mut Ui, draft: &mut Draft, recent: &[String], actions: &mut 
     ui.data_mut(|d| d.insert_temp(popup_id, open));
 }
 
-fn buttons(ui: &mut Ui, item: &Item, actions: &mut Vec<Action>) {
+fn buttons(ui: &mut Ui, item: &Item, online: bool, actions: &mut Vec<Action>) {
     let p = palette(ui);
-    let blocker = item.blocker();
+    let blocker = item.blocker(online);
     let width = ui.available_width();
     ui.horizontal(|ui| {
-        if item.status == Status::Skipped {
-            let text = format!("{}  Restore", icon::ARROW_COUNTER_CLOCKWISE);
-            if common::secondary_button(ui, true, &text, width * 0.34).clicked() {
-                actions.push(Action::Restore);
+        let side = width * 0.34;
+        match item.status {
+            Status::Skipped => {
+                let text = format!("{}  Restore", icon::ARROW_COUNTER_CLOCKWISE);
+                if common::secondary_button(ui, true, &text, width).clicked() {
+                    actions.push(Action::Restore);
+                }
             }
-        } else {
-            let text = format!("{}  Skip", icon::SKIP_FORWARD);
-            if common::secondary_button(ui, item.status.is_open(), &text, width * 0.34)
-                .on_hover_text("Shortcut: S")
-                .clicked()
-            {
-                actions.push(Action::Skip);
+            Status::Uploaded | Status::Partial(_) => {
+                let text = format!("{}  Upload again", icon::ARROW_COUNTER_CLOCKWISE);
+                if common::secondary_button(ui, true, &text, width)
+                    .on_hover_text("Puts the file back into the queue")
+                    .clicked()
+                {
+                    actions.push(Action::Restore);
+                }
             }
-        }
-        if item.status == Status::Uploading {
-            ui.add(egui::Spinner::new().size(20.0));
-            ui.label("Uploading…");
-        } else {
-            let label = match item.status {
-                Status::Failed(_) => "Try again",
-                _ => "Upload",
-            };
-            let text = format!("{}  {label}", icon::UPLOAD_SIMPLE);
-            if common::primary_button(ui, blocker.is_none(), &text, ui.available_width())
-                .on_hover_text("Shortcut: Enter")
-                .clicked()
-            {
-                actions.push(Action::Upload);
+            Status::Uploading => {
+                ui.add(egui::Spinner::new().size(20.0));
+                ui.label(match item.progress {
+                    Some(percent) => format!("Importing on the server… {percent}%"),
+                    None => "Uploading…".to_owned(),
+                });
+            }
+            Status::Pending | Status::Failed(_) => {
+                let text = format!("{}  Skip", icon::SKIP_FORWARD);
+                if common::secondary_button(ui, true, &text, side)
+                    .on_hover_text("Shortcut: S")
+                    .clicked()
+                {
+                    actions.push(Action::Skip);
+                }
+                let label = match item.status {
+                    Status::Failed(_) => "Try again",
+                    _ => "Upload",
+                };
+                let text = format!("{}  {label}", icon::UPLOAD_SIMPLE);
+                if common::primary_button(ui, blocker.is_none(), &text, ui.available_width())
+                    .on_hover_text("Shortcut: Enter")
+                    .clicked()
+                {
+                    actions.push(Action::Upload);
+                }
             }
         }
     });

@@ -2,21 +2,28 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use eframe::egui;
-use ftu_core::config::AppDirs;
+use ftu_core::config::{AppDirs, Config};
 use ftu_gui::{
     APP_ID,
     app::{App, Options},
+    worker::Handle,
 };
 
-fn main() -> eframe::Result {
+fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_max_level(tracing_subscriber::filter::LevelFilter::WARN)
         .init();
+    let dirs = AppDirs::discover()?;
+    let (config, config_problem) = match Config::load(&dirs.config_file()) {
+        Ok(config) => (config, None),
+        Err(error) => (Config::default(), Some(error.to_string())),
+    };
     let options = Options {
+        config,
+        config_problem,
         online: true,
-        tile_cache: AppDirs::discover().ok().map(|d| d.tile_cache()),
-        ..Options::default()
+        tile_cache: Some(dirs.tile_cache()),
     };
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -29,6 +36,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         APP_ID,
         native,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, options)))),
+        Box::new(move |cc| {
+            let worker = Handle::spawn(dirs, cc.egui_ctx.clone())?;
+            Ok(Box::new(App::new(&cc.egui_ctx, options, worker)))
+        }),
     )
+    .map_err(|error| anyhow::anyhow!("the window could not be opened: {error}"))
 }
