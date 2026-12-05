@@ -17,8 +17,10 @@ The OAuth client id and secret are written to `.state/credentials.json` (not com
 
 ## Live integration tests
 
-They are ignored by default. With the instance running:
+They are ignored by default and delete the workouts of the test user. With the instance running
+(one command at a time, they share the redirect port):
 
 ```sh
 cargo test -p ftu-core --test live -- --ignored --test-threads=1
+cargo test -p ftu-gui --test live -- --ignored      # the whole application; may use your keyring
 ```

@@ -1789,7 +1789,7 @@ checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
 name = "ftu-cli"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1802,7 +1802,7 @@ dependencies = [
 
 [[package]]
 name = "ftu-core"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1831,7 +1831,7 @@ dependencies = [
 
 [[package]]
 name = "ftu-gui"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6619,7 +6619,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "clap",

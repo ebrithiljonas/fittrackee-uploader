@@ -7,17 +7,8 @@
 **/tests/snapshots/**/*.old.png
 *.snap.new
 
-# Python (legacy/)
-__pycache__/
-*.py[cod]
-*.egg-info/
-legacy/fittrackee_uploader/_version.py
-.venv/
-venv/
-
 # Editors / OS
 .vscode/
-!legacy/.vscode/
 .idea/
 .DS_Store
 

@@ -4,10 +4,10 @@ members = ["crates/ftu-core", "crates/ftu-cli", "crates/ftu-gui", "xtask"]
 default-members = ["crates/ftu-core", "crates/ftu-cli", "crates/ftu-gui"]
 
 [workspace.package]
-version = "2.0.0-dev"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.95"
-license = "LGPL-3.0-only"
+license = "AGPL-3.0-only"
 repository = "https://github.com/ebrithiljonas/fittrackee-uploader"
 authors = ["@ebrithiljonas"]
 publish = false
