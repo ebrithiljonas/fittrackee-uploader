@@ -1,1 +1,14 @@
 //! Core logic of the FitTrackee uploader. Contains no GUI code.
+
+pub mod api;
+pub mod config;
+pub mod instance;
+
+/// Identifies the application to FitTrackee and map tile servers.
+pub const USER_AGENT: &str = concat!(
+    "fittrackee-uploader/",
+    env!("CARGO_PKG_VERSION"),
+    " (+",
+    env!("CARGO_PKG_REPOSITORY"),
+    ")"
+);
