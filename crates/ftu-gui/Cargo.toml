@@ -35,3 +35,6 @@ egui_kittest = { version = "0.38", features = ["wgpu", "snapshot", "eframe"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 tempfile = "3.27.0"
 xtask = { path = "../../xtask" }
+
+[build-dependencies]
+winresource = "0.1.34"

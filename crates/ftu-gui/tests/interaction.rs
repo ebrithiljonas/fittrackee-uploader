@@ -13,7 +13,7 @@ use ftu_core::queue::Disposition;
 use ftu_gui::{
     app::{App, Connection, Options, Screen},
     model::Status,
-    protocol::{Command, Event, Failure, Uploaded},
+    protocol::{Command, Event, Failure, ScannedFile, Uploaded},
     worker::Remote,
 };
 
@@ -338,4 +338,45 @@ fn results_of_an_outdated_scan_are_ignored() {
         result: Ok(Vec::new()),
     });
     assert_eq!(test.app().queue.items.len(), 8);
+}
+
+#[test]
+fn the_list_follows_the_selection_through_a_long_queue() {
+    let mut test = ready();
+    let template = support::fixture("run.gpx");
+    let files = (0..500)
+        .map(|i| {
+            let mut entry = template.clone();
+            entry.path = entry.path.with_file_name(format!("file{i:03}.gpx"));
+            entry.hash = format!("hash{i}");
+            ScannedFile {
+                entry,
+                earlier: None,
+            }
+        })
+        .collect();
+    test.report(Event::Scanned {
+        generation: 1,
+        result: Ok(files),
+    });
+    // Only rows in view are built.
+    assert!(test.harness.query_by_label_contains("file400").is_none());
+    for _ in 0..40 {
+        test.harness.key_press(Key::ArrowDown);
+        test.harness.run_steps(1);
+    }
+    test.run();
+    assert_eq!(test.app().queue.selected, 40);
+    test.harness.get_by_label("file040.gpx, Waiting");
+    assert!(
+        test.harness
+            .query_by_label("file000.gpx, Waiting")
+            .is_none()
+    );
+    for _ in 0..40 {
+        test.harness.key_press(Key::ArrowUp);
+        test.harness.run_steps(1);
+    }
+    test.run();
+    test.harness.get_by_label("file000.gpx, Waiting");
 }

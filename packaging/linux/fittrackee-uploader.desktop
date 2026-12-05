@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=FitTrackee Uploader
+Comment=Upload workout files to FitTrackee
+Exec=fittrackee-uploader
+Icon=fittrackee-uploader
+Terminal=false
+Categories=Utility;Sports;
+StartupWMClass=fittrackee-uploader

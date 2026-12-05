@@ -1,6 +1,7 @@
 //! Developer tooling shared by the `cargo xtask` binary and the live integration tests.
 
 pub mod fixtures;
+pub mod icon;
 pub mod testenv;
 
 use std::path::PathBuf;

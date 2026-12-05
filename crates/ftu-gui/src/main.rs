@@ -25,8 +25,13 @@ fn main() -> anyhow::Result<()> {
         online: true,
         tile_cache: Some(dirs.tile_cache()),
     };
+    let icon =
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
     let native = eframe::NativeOptions {
+        // Window size and panel widths, next to the application's other data.
+        persistence_path: Some(dirs.data.join("window.ron")),
         viewport: egui::ViewportBuilder::default()
+            .with_icon(icon)
             .with_title("FitTrackee Uploader")
             .with_app_id(APP_ID)
             .with_inner_size([1280.0, 800.0])

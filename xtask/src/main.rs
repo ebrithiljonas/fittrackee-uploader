@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use xtask::{fixtures, testenv};
+use xtask::{fixtures, icon, testenv};
 
 #[derive(Debug, Parser)]
 #[command(about = "Developer tasks for the FitTrackee uploader")]
@@ -18,6 +18,8 @@ enum Task {
     },
     /// Regenerate the synthetic workout files used by the tests.
     Fixtures,
+    /// Redraw the application icon.
+    Icon,
 }
 
 #[derive(Debug, Subcommand)]
@@ -45,6 +47,11 @@ fn main() -> Result<()> {
     match Cli::parse().task {
         Task::Fixtures => {
             for path in fixtures::write_all()? {
+                println!("wrote {}", path.display());
+            }
+        }
+        Task::Icon => {
+            for path in icon::write_all()? {
                 println!("wrote {}", path.display());
             }
         }

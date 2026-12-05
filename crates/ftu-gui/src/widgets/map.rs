@@ -194,6 +194,28 @@ fn center_of(bounds: Bounds) -> Position {
     lat_lon(center.lat, center.lon)
 }
 
+/// Drops points closer to their predecessor than can be seen. Long recordings have far more
+/// points than the view has pixels, and every one of them would be drawn in every frame.
+fn thin(points: impl Iterator<Item = egui::Pos2>) -> Vec<egui::Pos2> {
+    const SPACING: f32 = 1.5;
+    let mut kept: Vec<egui::Pos2> = Vec::new();
+    let mut skipped = None;
+    for point in points {
+        if kept
+            .last()
+            .is_none_or(|last| last.distance_sq(point) >= SPACING * SPACING)
+        {
+            kept.push(point);
+            skipped = None;
+        } else {
+            skipped = Some(point);
+        }
+    }
+    // The line has to end where the track ends.
+    kept.extend(skipped);
+    kept
+}
+
 /// The recorded route with its start and finish.
 struct Track<'a> {
     summary: &'a Summary,
@@ -213,7 +235,7 @@ impl Plugin for Track<'_> {
             .summary
             .tracks
             .iter()
-            .map(|t| t.iter().copied().map(screen).collect())
+            .map(|t| thin(t.iter().copied().map(screen)))
             .collect();
         let painter = ui.painter();
         // A light casing keeps the line visible on any map.
@@ -249,5 +271,22 @@ impl Plugin for Track<'_> {
                 painter.galley(rect.min + vec2(4.0, 4.0), galley, Color32::WHITE);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::pos2;
+
+    use super::thin;
+
+    #[test]
+    fn thins_dense_tracks_but_keeps_both_ends() {
+        let dense = (0..=1000).map(|i| pos2(i as f32 * 0.1, 0.0));
+        let thinned = thin(dense);
+        assert!(thinned.len() < 80);
+        assert_eq!(thinned.first(), Some(&pos2(0.0, 0.0)));
+        assert_eq!(thinned.last(), Some(&pos2(100.0, 0.0)));
+        assert_eq!(thin(std::iter::empty()), []);
     }
 }
