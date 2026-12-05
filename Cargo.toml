@@ -30,7 +30,8 @@ unwrap_used = "warn"
 lto = "fat"
 codegen-units = 1
 strip = true
-panic = "abort"
+# Unwinding stays on: parsers of untrusted files are wrapped in `catch_unwind`.
+panic = "unwind"
 
 # Keep debug builds of the UI usable.
 [profile.dev.package."*"]

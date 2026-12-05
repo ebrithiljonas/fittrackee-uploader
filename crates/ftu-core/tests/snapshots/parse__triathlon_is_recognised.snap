@@ -1,0 +1,15 @@
+---
+source: crates/ftu-core/tests/parse.rs
+expression: describe(&summary)
+---
+start     Some("2026-11-01T08:00:00+00:00")
+duration  Some(5050)
+distance  Some(25305)
+climb     Some(100) / Some(100)
+calories  Some(1175)
+heart     Some(145) / Some(168)
+sport     Some(Triathlon)
+name      None
+sessions  5
+tracks    [91, 13, 241, 10, 151]
+bounds    40.751,-73.993 .. 40.807,-73.938

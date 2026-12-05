@@ -116,6 +116,7 @@ pub fn seed() -> Result<Credentials> {
 
     session.seed_equipment()?;
     allow_large_archives()?;
+    let session = Session::login()?;
 
     if let Ok(existing) = credentials()
         && existing.base_url == base_url()
@@ -136,19 +137,30 @@ pub fn seed() -> Result<Credentials> {
 /// Archives with more than 10 files are processed by the task queue. The default configuration
 /// rejects those outright, so raise the limit to make the asynchronous path testable.
 fn allow_large_archives() -> Result<()> {
-    compose(&[
-        "exec",
-        "-T",
-        "fittrackee-db",
-        "psql",
-        "--quiet",
-        "-U",
-        "fittrackee",
-        "-d",
-        "fittrackee",
-        "-c",
-        "UPDATE app_config SET file_limit_import = 50",
-    ])
+    let output = Command::new("docker")
+        .args([
+            "compose",
+            "exec",
+            "-T",
+            "fittrackee-db",
+            "psql",
+            "-U",
+            "fittrackee",
+        ])
+        .args(["-d", "fittrackee", "-c"])
+        .arg("UPDATE app_config SET file_limit_import = 50 WHERE file_limit_import < 50")
+        .current_dir(compose_dir())
+        .output()
+        .context("could not run `docker compose`")?;
+    if !output.status.success() {
+        bail!("{}", String::from_utf8_lossy(&output.stderr));
+    }
+    // The server reads its configuration at start up.
+    if String::from_utf8_lossy(&output.stdout).trim() != "UPDATE 0" {
+        compose(&["restart", "fittrackee", "fittrackee-workers"])?;
+        compose(&["up", "-d", "--wait"])?;
+    }
+    Ok(())
 }
 
 /// A first-party (web UI) session. FitTrackee only lets those register and authorize apps.

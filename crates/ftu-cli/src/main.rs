@@ -1,5 +1,6 @@
 mod connect;
 mod context;
+mod files;
 mod listing;
 
 use anyhow::Result;
@@ -27,6 +28,12 @@ enum Command {
     Sports,
     /// List your equipment.
     Equipment,
+    /// Show what a workout file contains.
+    Inspect { file: std::path::PathBuf },
+    /// List the workout files in a folder and their upload state.
+    Scan(files::Scan),
+    /// Upload a workout file or a folder of them.
+    Upload(files::Upload),
 }
 
 #[tokio::main]
@@ -43,5 +50,8 @@ async fn main() -> Result<()> {
         Command::Status => connect::status(context).await,
         Command::Sports => listing::sports(context).await,
         Command::Equipment => listing::equipment(context).await,
+        Command::Inspect { file } => files::inspect(&file),
+        Command::Scan(args) => files::scan(context, args),
+        Command::Upload(args) => files::upload(context, args).await,
     }
 }
