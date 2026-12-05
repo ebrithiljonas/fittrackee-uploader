@@ -3,6 +3,18 @@
 > **Rewrite in progress.** This branch is rewriting the application in Rust for FitTrackee 1.4.0 and newer.
 > The text below describes the previous Python version, which now lives in [`legacy/`](legacy/).
 
+## Developing the rewrite
+
+Needs a current stable Rust toolchain.
+
+```sh
+cargo run -p ftu-gui            # desktop interface (currently a preview with sample data)
+cargo run -p ftu-cli -- --help  # command line: login, scan, upload, ...
+cargo test --workspace
+```
+
+A local FitTrackee instance for testing is described in [`testing/fittrackee/`](testing/fittrackee/).
+
 **A companion application for [FitTrackee](https://samr1.github.io/FitTrackee/) to upload your workout files**
 
 With this application you can easily upload your workouts to your FitTrackee instance. Just set a source folder where

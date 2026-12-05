@@ -1,1 +1,2 @@
 crates/ftu-core/tests/fixtures/** -text
+*.ttf binary
