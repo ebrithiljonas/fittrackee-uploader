@@ -1,6 +1,7 @@
 //! Core logic of the FitTrackee uploader. Contains no GUI code.
 
 pub mod api;
+pub mod auth;
 pub mod config;
 pub mod instance;
 

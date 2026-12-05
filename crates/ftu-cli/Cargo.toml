@@ -14,7 +14,13 @@ name = "ftu"
 path = "src/main.rs"
 
 [dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
 ftu-core.workspace = true
+rpassword = "7.5.5"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
+tracing-subscriber = "0.3.23"
+webbrowser = "1.2.8"
 
 [lints]
 workspace = true
