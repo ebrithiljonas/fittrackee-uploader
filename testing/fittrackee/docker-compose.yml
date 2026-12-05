@@ -1,0 +1,83 @@
+# Local FitTrackee instance for development and integration testing.
+# NOT for production: secrets are fixed, throwaway values and everything is
+# bound to the loopback interface.
+name: ftu-testing
+
+x-fittrackee-env: &fittrackee-env
+  FLASK_APP: fittrackee
+  FLASK_SKIP_DOTENV: "1"
+  APP_SECRET_KEY: ftu-local-testing-only-app-secret
+  JWT_SECRET_KEY: ftu-local-testing-only-jwt-secret-key
+  APP_LOG: ""
+  GUNICORN_LOG: "-"
+  UPLOAD_FOLDER: /usr/src/app/uploads
+  STATICMAP_CACHE_DIR: /usr/src/app/.staticmap_cache
+  DATABASE_URL: postgresql://fittrackee:fittrackee@fittrackee-db:5432/fittrackee
+  REDIS_URL: redis://fittrackee-redis:6379
+  UI_URL: http://127.0.0.1:${FTU_TEST_PORT:-5055}
+  # The test instance is plain HTTP on loopback.
+  AUTHLIB_INSECURE_TRANSPORT: "1"
+  # No outgoing tile requests while generating static maps in tests.
+  DEFAULT_STATICMAP: "False"
+
+services:
+  fittrackee-db:
+    image: postgis/postgis:18-3.6-alpine
+    environment:
+      POSTGRES_USER: fittrackee
+      POSTGRES_PASSWORD: fittrackee
+      POSTGRES_DB: fittrackee
+    volumes:
+      - db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fittrackee -d fittrackee"]
+      interval: 3s
+      timeout: 10s
+      retries: 20
+
+  fittrackee-redis:
+    image: redis:8.0-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  fittrackee:
+    image: fittrackee/fittrackee:v1.4.0b2
+    environment: *fittrackee-env
+    command: sh docker-entrypoint.sh
+    ports:
+      - "127.0.0.1:${FTU_TEST_PORT:-5055}:5000"
+    volumes:
+      - uploads:/usr/src/app/uploads
+      - staticmap:/usr/src/app/.staticmap_cache
+    post_start:
+      - command: chown -R fittrackee:fittrackee /usr/src/app/uploads /usr/src/app/.staticmap_cache
+        user: root
+    depends_on:
+      fittrackee-db:
+        condition: service_healthy
+      fittrackee-redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:5000/api/check-db || exit 1"]
+      interval: 3s
+      timeout: 10s
+      retries: 60
+
+  fittrackee-workers:
+    image: fittrackee/fittrackee:v1.4.0b2
+    environment: *fittrackee-env
+    command: dramatiq fittrackee.tasks:broker --processes=1 --threads=2
+    volumes:
+      - uploads:/usr/src/app/uploads
+      - staticmap:/usr/src/app/.staticmap_cache
+    depends_on:
+      fittrackee:
+        condition: service_healthy
+
+volumes:
+  db:
+  uploads:
+  staticmap:
