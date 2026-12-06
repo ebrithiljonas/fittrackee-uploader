@@ -12,49 +12,57 @@ env:
   AWS_LC_SYS_PREBUILT_NASM: "1"
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: checks
     strategy:
       fail-fast: false
       matrix:
         include:
-          # An old runner on purpose: the binary then runs on older distributions too.
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
       - run: cargo build --release --locked --target ${{ matrix.target }} -p ftu-gui -p ftu-cli
+
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
-          name="fittrackee-uploader-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="fittrackee-uploader-$GITHUB_REF_NAME-$TARGET"
           mkdir "$name"
-          cp target/${{ matrix.target }}/release/{fittrackee-uploader,ftu} "$name/"
+          cp "target/$TARGET/release/fittrackee-uploader" "target/$TARGET/release/ftu" "$name/"
           cp packaging/linux/fittrackee-uploader.desktop crates/ftu-gui/assets/icon.png "$name/"
           cp README.md LICENSE crates/ftu-gui/assets/fonts/*-LICENSE.txt "$name/"
           tar -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $name = "fittrackee-uploader-$env:GITHUB_REF_NAME-${{ matrix.target }}"
+          $name = "fittrackee-uploader-$env:GITHUB_REF_NAME-$env:TARGET"
           New-Item -ItemType Directory $name | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/fittrackee-uploader.exe, target/${{ matrix.target }}/release/ftu.exe $name
+          Copy-Item "target/$env:TARGET/release/fittrackee-uploader.exe", "target/$env:TARGET/release/ftu.exe" $name
           Copy-Item README.md, LICENSE, crates/ftu-gui/assets/fonts/*-LICENSE.txt $name
           Compress-Archive -Path $name -DestinationPath "$name.zip"
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
-      - uses: actions/upload-artifact@v4
+
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
+          # The archive and its checksum; the folder they were made from is left out.
           path: |
             fittrackee-uploader-*.tar.gz
             fittrackee-uploader-*.zip
@@ -63,15 +71,15 @@ jobs:
 
   publish:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
-      - name: Create the release
+      - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: >

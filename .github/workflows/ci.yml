@@ -2,11 +2,20 @@ name: CI
 
 on:
   push:
-    branches: [main, "rebuild/**"]
+    branches: [main]
   pull_request:
+    branches: [main]
+  # The release runs the same checks.
+  workflow_call:
 
 permissions:
   contents: read
+
+# A new push to a pull request replaces the run of the previous one. Other runs have no
+# head ref and are never cancelled.
+concurrency:
+  group: ci-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -15,9 +24,9 @@ env:
 
 jobs:
   lint:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -29,10 +38,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
+
+  # The one check to require before merging, so that renaming or adding jobs above needs no
+  # change to the repository settings.
+  passed:
+    name: CI passed
+    needs: [lint, test]
+    # A skipped job would count as successful, so run even after a failure and judge the results.
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          LINT: ${{ needs.lint.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          echo "lint: $LINT, test: $TEST"
+          test "$LINT" = success && test "$TEST" = success
