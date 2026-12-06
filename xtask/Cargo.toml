@@ -1,0 +1,18 @@
+[package]
+name = "xtask"
+description = "Developer tasks: test fixtures and the local FitTrackee test instance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+png = "0.18"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "blocking"] }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true

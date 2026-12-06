@@ -1,0 +1,239 @@
+//! Reading the source folder, uploading and remembering.
+
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+};
+
+use ftu_core::{
+    api::ApiError,
+    config::Config,
+    queue::{self, Disposition, Entry, History},
+    upload::{self, Job, Outcome, Plan, RunError},
+};
+
+use super::Shared;
+use crate::protocol::{Event, Failure, FolderTarget, Memory, ScannedFile, UploadRequest, Uploaded};
+
+const MAX_PARSERS: usize = 4;
+
+fn load_history(shared: &Shared) -> Option<History> {
+    match History::load(&shared.dirs.state_file()) {
+        Ok(history) => Some(history),
+        Err(error) => {
+            shared.outbox.send(Event::Problem(format!(
+                "The upload history cannot be read: {error}"
+            )));
+            None
+        }
+    }
+}
+
+fn memory(history: &History) -> Event {
+    Event::Memory(Memory {
+        recent_titles: history.recent_titles().to_vec(),
+        last_sport_id: history.last_sport_id,
+    })
+}
+
+pub fn publish_memory(shared: &Shared) {
+    if let Some(history) = load_history(shared) {
+        shared.outbox.send(memory(&history));
+    }
+}
+
+/// Changes the history. A damaged file is left alone.
+pub fn update_history(shared: &Shared, change: impl FnOnce(&mut History)) {
+    match History::update(&shared.dirs.state_file(), change) {
+        Ok(history) => shared.outbox.send(memory(&history)),
+        Err(error) => shared.outbox.send(Event::Problem(format!(
+            "The upload history could not be saved: {error}"
+        ))),
+    }
+}
+
+pub fn start_scan(shared: Arc<Shared>, config: Config, generation: u64) {
+    shared.scan_generation.store(generation, Ordering::SeqCst);
+    tokio::task::spawn_blocking(move || {
+        if let Some(result) = scan(&shared, &config, generation) {
+            shared.outbox.send(Event::Scanned { generation, result });
+        }
+    });
+}
+
+/// `None` if a newer scan made this one pointless.
+fn scan(
+    shared: &Shared,
+    config: &Config,
+    generation: u64,
+) -> Option<Result<Vec<ScannedFile>, String>> {
+    let Some(directory) = &config.source_dir else {
+        return Some(Ok(Vec::new()));
+    };
+    let outdated = || shared.scan_generation.load(Ordering::SeqCst) != generation;
+    let paths = match queue::scan(directory, config.recursive, config.uploaded_dir.as_deref()) {
+        Ok(paths) => paths,
+        Err(error) => return Some(Err(format!("{}: {error}", directory.display()))),
+    };
+
+    // Reading everything up front costs a moment once and makes switching between files instant.
+    let total = paths.len();
+    let next = AtomicUsize::new(0);
+    let entries = Mutex::new(Vec::with_capacity(total));
+    let parsers = thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(MAX_PARSERS);
+    thread::scope(|scope| {
+        for _ in 0..parsers {
+            scope.spawn(|| {
+                while !outdated() {
+                    let Some(path) = paths.get(next.fetch_add(1, Ordering::SeqCst)) else {
+                        break;
+                    };
+                    let entry = Entry::load(path.clone());
+                    let mut entries = entries.lock().unwrap_or_else(PoisonError::into_inner);
+                    entries.extend(entry);
+                    shared.outbox.send(Event::ScanProgress {
+                        generation,
+                        done: entries.len(),
+                        total,
+                    });
+                }
+            });
+        }
+    });
+    if outdated() {
+        return None;
+    }
+
+    let mut entries: Vec<Entry> = entries.into_inner().unwrap_or_else(PoisonError::into_inner);
+    queue::sort(&mut entries, config.sort);
+    let history = load_history(shared).unwrap_or_default();
+    Some(Ok(entries
+        .into_iter()
+        .map(|entry| ScannedFile {
+            earlier: history.get(&entry.hash).cloned(),
+            entry,
+        })
+        .collect()))
+}
+
+pub async fn upload(shared: Arc<Shared>, request: UploadRequest) {
+    let key = request.key;
+    let result = {
+        let _turn = shared.upload_gate.lock().await;
+        send(&shared, request).await
+    };
+    shared.outbox.send(Event::UploadFinished { key, result });
+}
+
+fn failure(message: impl ToString) -> Failure {
+    Failure {
+        message: message.to_string(),
+        expired: false,
+    }
+}
+
+async fn send(shared: &Arc<Shared>, request: UploadRequest) -> Result<Uploaded, Failure> {
+    let UploadRequest {
+        key,
+        entry,
+        choices,
+        sport_label,
+        config,
+    } = request;
+    let online = shared
+        .online
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| failure("Not connected to FitTrackee"))?;
+
+    let title = choices.title.trim().to_owned();
+    let sport_id = choices.sport_id;
+    let plan = {
+        let entry = entry.clone();
+        let online = online.clone();
+        tokio::task::spawn_blocking(move || {
+            Plan::new(&entry, &choices, &online.profile, &online.server)
+        })
+        .await
+        .map_err(failure)?
+        .map_err(failure)?
+    };
+
+    let history = shared.dirs.state_file();
+    let job = Job {
+        entry: &entry,
+        plan,
+        sport_id,
+        sport_label: &sport_label,
+        title: &title,
+        config: &config,
+        history: &history,
+        // "Upload again" removes the history entry beforehand.
+        again: false,
+    };
+    let progress = shared.outbox.clone();
+    let outcome = upload::run(job, &online.session.client(), move |task| {
+        progress.send(Event::UploadProgress {
+            key,
+            percent: task.progress,
+        });
+    })
+    .await;
+    publish_memory(shared);
+    match outcome {
+        Ok(Outcome::SentBefore(record)) => Ok(Uploaded {
+            sent_before: true,
+            shortfall: (record.disposition == Disposition::Incomplete).then_some(record.note),
+            ..Uploaded::default()
+        }),
+        Ok(Outcome::Sent(sent)) => {
+            if let Some(error) = sent.history_error {
+                shared.outbox.send(Event::Problem(format!(
+                    "The upload history could not be saved: {error}"
+                )));
+            }
+            Ok(Uploaded {
+                sent_before: false,
+                shortfall: sent.report.shortfall(),
+                moved_to: sent.moved_to,
+                move_error: sent.move_error,
+                expired: sent.report.expired,
+            })
+        }
+        Err(error) => Err(Failure {
+            expired: matches!(error, RunError::Api(ApiError::Unauthorized)),
+            message: error.to_string(),
+        }),
+    }
+}
+
+/// The dialog blocks until closed, so it gets a thread of its own.
+pub fn pick_folder(shared: Arc<Shared>, target: FolderTarget, start: Option<PathBuf>) {
+    let outbox = shared.outbox.clone();
+    let spawned = thread::Builder::new()
+        .name("folder dialog".into())
+        .spawn(move || {
+            let mut dialog = rfd::FileDialog::new().set_title(match target {
+                FolderTarget::Source => "Folder with workout files",
+                FolderTarget::Uploaded => "Folder for uploaded files",
+            });
+            if let Some(start) = start.filter(|p| p.is_dir()) {
+                dialog = dialog.set_directory(start);
+            }
+            if let Some(path) = dialog.pick_folder() {
+                outbox.send(Event::FolderPicked { target, path });
+            }
+        });
+    if let Err(error) = spawned {
+        shared.outbox.send(Event::Problem(format!(
+            "The folder dialog could not be opened: {error}"
+        )));
+    }
+}

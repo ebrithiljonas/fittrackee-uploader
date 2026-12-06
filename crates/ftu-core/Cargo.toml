@@ -1,0 +1,46 @@
+[package]
+name = "ftu-core"
+description = "FitTrackee API client, workout parsing and upload queue"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock", "serde"] }
+chrono-tz = "0.10.4"
+directories = "6.0.0"
+fitparser = "0.12.0"
+keyring-core = "1.1.0"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "multipart", "form", "query", "system-proxy", "http2"] }
+roxmltree = "0.21.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["time", "sync", "rt", "macros"] }
+toml = "1.2.3"
+tracing = "0.1.44"
+url = "2.5.9"
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
+
+[target."cfg(windows)".dependencies]
+windows-native-keyring-store = "1.1.0"
+
+[dev-dependencies]
+insta = "1.49.0"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+serde_json = "1.0.154"
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
+wiremock = "0.6.5"
+xtask = { path = "../../xtask" }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

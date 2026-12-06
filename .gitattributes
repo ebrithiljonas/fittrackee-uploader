@@ -1,0 +1,5 @@
+crates/ftu-core/tests/fixtures/** -text
+*.ttf binary
+*.ico binary
+*.png binary
+*.snap text eol=lf

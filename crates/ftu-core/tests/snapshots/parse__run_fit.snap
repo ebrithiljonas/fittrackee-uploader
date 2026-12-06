@@ -1,0 +1,15 @@
+---
+source: crates/ftu-core/tests/parse.rs
+expression: "describe(&read(\"run.fit\").unwrap())"
+---
+start     Some("2026-11-13T14:30:00+00:00")
+duration  Some(2700)
+distance  Some(8370)
+climb     Some(74) / Some(74)
+calories  Some(612)
+heart     Some(149) / Some(171)
+sport     Some(Running)
+name      Some("Easy Run")
+sessions  1
+tracks    [541]
+bounds    40.769,-73.977 .. 40.793,-73.953
