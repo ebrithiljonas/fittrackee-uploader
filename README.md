@@ -142,6 +142,9 @@ applies.
 
 ## License
 
-GNU Affero General Public License v3.0, see [`LICENSE`](LICENSE). The embedded fonts
-[Inter](https://github.com/rsms/inter) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)
-are licensed under the SIL Open Font License.
+MIT, see [`LICENSE`](LICENSE). This applies from version 2.0.0 on; the earlier Python application in
+the git history was published under the GNU Affero General Public License v3.0.
+
+The embedded fonts [Inter](https://github.com/rsms/inter) and
+[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) are licensed under the SIL Open Font
+License. Dependencies keep their own licenses.
