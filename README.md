@@ -105,11 +105,6 @@ ftu --help
 
 Setting `FTU_CONFIG_DIR` keeps settings, history and cache in a folder of your choice.
 
-## Upgrading from the Python version
-
-Version 2 is a complete rewrite and does not read the old settings: sign in again and choose your
-folders. The old `config.json` contains a login token, so delete it.
-
 ## Development
 
 ```sh
@@ -136,8 +131,7 @@ applies.
 
 ## License
 
-MIT, see [`LICENSE`](LICENSE). This applies from version 2.0.0 on; the earlier Python application in
-the git history was published under the GNU Affero General Public License v3.0.
+MIT, see [`LICENSE`](LICENSE).
 
 The embedded fonts [Inter](https://github.com/rsms/inter) and
 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) are licensed under the SIL Open Font
