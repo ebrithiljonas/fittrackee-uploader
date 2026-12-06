@@ -127,8 +127,8 @@ Integration tests run against a throwaway FitTrackee in Docker, see
 
 | Workflow | Runs on | What it does |
 |---|---|---|
-| [`ci.yml`](.github/workflows/ci.yml) | pushes to `main`, pull requests against `main` | checks formatting and lints on Linux; runs the tests on Linux and Windows |
-| [`release.yml`](.github/workflows/release.yml) | pushing a tag starting with `v` | runs the CI checks, builds both binaries on Linux and Windows, packs them with checksums, and creates a **draft** release |
+| [`ci.yml`](.github/workflows/ci.yml) | pushes to `main`, pull requests against `main` | checks formatting, lints and runs the tests on Linux; after a merge to `main` it also compiles on Windows |
+| [`release.yml`](.github/workflows/release.yml) | pushing a tag starting with `v` | runs the CI checks, tests on Windows too, builds both binaries on Linux and Windows, packs them with checksums, and creates a **draft** release |
 
 Linux jobs run on Ubuntu 24.04, which is also what the released Linux binary is built on. The tests
 that need a FitTrackee instance are skipped there. Pull requests can only be merged into

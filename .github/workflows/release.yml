@@ -34,6 +34,10 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+      # The checks above only test on Linux.
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        run: cargo test --workspace --locked --target ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }} -p ftu-gui -p ftu-cli
 
       - name: Package (Linux)
