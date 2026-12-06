@@ -516,3 +516,32 @@ fn the_list_follows_the_selection_through_a_long_queue() {
     test.run();
     test.harness.get_by_label("file000.gpx, Waiting");
 }
+
+/// The stack hangs from the bottom of the window. No frame may place it according to the number
+/// of notifications of the frame before, as nothing else redraws it until the next one expires.
+#[test]
+fn notifications_stay_at_the_bottom_when_their_number_changes() {
+    let mut test = ready();
+    let height = |test: &Test, text: &str| test.harness.get_by_label(text).rect().center().y;
+    let push = |test: &mut Test, text: &str| {
+        test.harness
+            .state_mut()
+            .toasts
+            .push(ftu_gui::widgets::toast::Kind::Info, text);
+    };
+
+    push(&mut test, "first");
+    test.run();
+    let bottom = height(&test, "first");
+
+    test.harness.run_steps(4);
+    push(&mut test, "second");
+    test.harness.step();
+    assert_eq!(height(&test, "second"), bottom, "when one is added");
+    assert!(height(&test, "first") < bottom);
+
+    while test.app().toasts.messages().count() == 2 {
+        test.harness.step();
+    }
+    assert_eq!(height(&test, "second"), bottom, "when one expires");
+}
