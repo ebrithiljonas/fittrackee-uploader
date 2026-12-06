@@ -545,3 +545,44 @@ fn notifications_stay_at_the_bottom_when_their_number_changes() {
     }
     assert_eq!(height(&test, "second"), bottom, "when one expires");
 }
+
+#[test]
+fn successful_uploads_can_be_silenced_but_failures_cannot() {
+    let mut test = ready();
+    test.click("Settings (Ctrl+,)");
+    test.click("Show a notification for successful uploads");
+    test.click("Save");
+    assert!(!test.app().config.notify_uploads);
+
+    let finish = |test: &mut Test, result| {
+        test.press(Key::Enter);
+        let uploading = |i: &&ftu_gui::model::Item| i.status == Status::Uploading;
+        let key = test.app().queue.items.iter().find(uploading).unwrap().key;
+        test.report(Event::UploadFinished { key, result });
+    };
+    finish(&mut test, Ok(Uploaded::default()));
+    finish(
+        &mut test,
+        Ok(Uploaded {
+            sent_before: true,
+            ..Uploaded::default()
+        }),
+    );
+    assert_eq!(test.app().toasts.messages().count(), 0);
+
+    finish(
+        &mut test,
+        Err(Failure {
+            message: "invalid file".into(),
+            expired: false,
+        }),
+    );
+    finish(
+        &mut test,
+        Ok(Uploaded {
+            shortfall: Some("not seen".into()),
+            ..Uploaded::default()
+        }),
+    );
+    assert_eq!(test.app().toasts.messages().count(), 2);
+}

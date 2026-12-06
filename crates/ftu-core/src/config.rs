@@ -60,6 +60,8 @@ pub struct Config {
     pub uploaded_dir: Option<PathBuf>,
     pub rename_after_upload: bool,
     pub add_stats_to_notes: bool,
+    /// Announce successful uploads. Problems are always announced.
+    pub notify_uploads: bool,
 
     pub theme: Theme,
     pub tile_url: String,
@@ -80,6 +82,7 @@ impl Default for Config {
             uploaded_dir: None,
             rename_after_upload: false,
             add_stats_to_notes: false,
+            notify_uploads: true,
             theme: Theme::default(),
             tile_url: DEFAULT_TILE_URL.to_owned(),
         }

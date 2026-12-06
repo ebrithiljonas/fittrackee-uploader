@@ -197,7 +197,9 @@ impl App {
             }
             None => {
                 item.status = Status::Uploaded;
-                if uploaded.sent_before {
+                if !self.config.notify_uploads {
+                    // The list shows it; only problems need to interrupt.
+                } else if uploaded.sent_before {
                     self.toasts.push(
                         Kind::Info,
                         format!("{name} had been uploaded before, nothing was sent"),

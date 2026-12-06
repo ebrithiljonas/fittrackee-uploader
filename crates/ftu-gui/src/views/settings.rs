@@ -197,6 +197,11 @@ fn body(
             &mut config.add_stats_to_notes,
             "Append heart rate and calories to the notes by default",
         );
+        ui.checkbox(
+            &mut config.notify_uploads,
+            "Show a notification for successful uploads",
+        )
+        .on_hover_text("Failed and incomplete uploads are always reported");
     });
 
     section(ui, icon::PAINT_BRUSH, "Appearance and map", |ui| {
