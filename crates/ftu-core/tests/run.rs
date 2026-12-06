@@ -6,7 +6,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use ftu_core::{
     api::{
-        ApiClient, StaticToken, http_client,
+        ApiClient, Cookies, StaticSession, http_client,
         models::{Profile, ServerConfig},
     },
     config::Config,
@@ -56,7 +56,7 @@ impl Setup {
         let client = ApiClient::new(
             http_client().unwrap(),
             InstanceUrl::parse(&self.server.uri()).unwrap(),
-            Arc::new(StaticToken("t".into())),
+            Arc::new(StaticSession(Cookies::new("a", "c"))),
         );
         let profile = Profile {
             username: "u".into(),

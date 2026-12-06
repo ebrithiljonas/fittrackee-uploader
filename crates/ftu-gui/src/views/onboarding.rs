@@ -1,8 +1,8 @@
-//! First start: connecting to an instance.
+//! Signing in: on the first start, and in a dialog when the password is needed again.
 
-use eframe::egui::{self, RichText, TextEdit, Ui};
+use eframe::egui::{self, Key, RichText, TextEdit, Ui};
 use egui_phosphor::regular as icon;
-use ftu_core::{auth, instance::InstanceUrl};
+use ftu_core::instance::InstanceUrl;
 
 use crate::{
     action::Action,
@@ -11,13 +11,13 @@ use crate::{
     widgets::common,
 };
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Form {
     pub instance: String,
-    pub client_id: String,
-    pub client_secret: String,
-    /// A secret for this app is already stored, so it need not be entered again.
-    pub secret_saved: bool,
+    pub email: String,
+    pub password: String,
+    /// Store the password.
+    pub remember: bool,
     pub allow_token_file: bool,
     /// Why the last attempt failed.
     pub error: Option<String>,
@@ -25,188 +25,160 @@ pub struct Form {
     pub offer_token_file: bool,
 }
 
+impl std::fmt::Debug for Form {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Form")
+            .field("instance", &self.instance)
+            .field("remember", &self.remember)
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Form {
     pub fn is_complete(&self) -> bool {
         InstanceUrl::parse(&self.instance).is_ok()
-            && !self.client_id.trim().is_empty()
-            && (self.secret_saved || !self.client_secret.trim().is_empty())
+            && !self.email.trim().is_empty()
+            && !self.password.is_empty()
     }
 
-    pub fn request(&self, redirect_port: u16) -> ConnectRequest {
+    pub fn request(&self) -> ConnectRequest {
         ConnectRequest {
             instance: self.instance.clone(),
-            client_id: self.client_id.clone(),
-            client_secret: self.client_secret.clone(),
-            redirect_port,
+            email: self.email.clone(),
+            password: self.password.clone(),
+            remember: self.remember,
             allow_token_file: self.allow_token_file,
         }
     }
 }
 
-fn step(ui: &mut Ui, number: u8, title: &str, add: impl FnOnce(&mut Ui)) {
+fn field(ui: &mut Ui, caption: &str, edit: TextEdit<'_>) -> egui::Response {
+    let label = common::section_label(ui, caption);
+    ui.add(edit.desired_width(f32::INFINITY))
+        .labelled_by(label.id)
+}
+
+/// Password, the choice to keep it, and what went wrong. Enter in the password field signs in.
+fn password_fields(ui: &mut Ui, form: &mut Form, actions: &mut Vec<Action>) {
     let p = palette(ui);
-    common::card(ui, |ui| {
+    let password = field(
+        ui,
+        "Password",
+        TextEdit::singleline(&mut form.password).password(true),
+    );
+    if password.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        actions.push(Action::Connect);
+    }
+    ui.checkbox(&mut form.remember, "Remember password");
+    if let Some(error) = &form.error {
         ui.horizontal(|ui| {
-            common::pill(ui, number.to_string(), p.accent);
-            ui.label(RichText::new(title).font(theme::semibold(14.0)));
+            ui.label(RichText::new(icon::WARNING).color(p.danger));
+            ui.add(egui::Label::new(error).wrap());
         });
-        add(ui);
-    });
-}
-
-fn copy_row(ui: &mut Ui, caption: &str, value: &str) {
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [86.0, 20.0],
-            egui::Label::new(RichText::new(caption).weak()),
+    }
+    if form.offer_token_file {
+        ui.checkbox(
+            &mut form.allow_token_file,
+            "Keep the password in an unencrypted private file instead",
         );
-        if common::icon_button(ui, icon::COPY, &format!("Copy {caption}")).clicked() {
-            ui.ctx().copy_text(value.to_owned());
-        }
-        ui.add(egui::Label::new(RichText::new(value).monospace()).wrap());
-    });
+    }
 }
 
-/// Shown while the user answers in the browser.
-fn waiting_for_browser(ui: &mut Ui, url: Option<&str>, actions: &mut Vec<Action>) {
-    let p = palette(ui);
-    common::card(ui, |ui| {
+/// The sign in button, or progress while it is under way.
+fn submit(ui: &mut Ui, form: &Form, signing_in: bool, cancel: Action, actions: &mut Vec<Action>) {
+    ui.add_space(6.0);
+    if signing_in {
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().size(18.0));
-            ui.label(RichText::new("Waiting for your browser").font(theme::semibold(14.0)));
-        });
-        ui.label(RichText::new("Sign in to FitTrackee there and allow access.").color(p.muted));
-        ui.horizontal(|ui| {
-            if let Some(url) = url {
-                if ui
-                    .button(format!("{}  Open again", icon::ARROW_SQUARE_OUT))
-                    .clicked()
-                {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                }
-                if ui.button(format!("{}  Copy address", icon::COPY)).clicked() {
-                    ui.ctx().copy_text(url.to_owned());
-                }
-            }
+            ui.label("Signing in…");
             if ui.button("Cancel").clicked() {
-                actions.push(Action::CancelConnect);
+                actions.push(cancel);
             }
         });
-    });
+        return;
+    }
+    let text = format!("{}  Sign in", icon::SIGN_IN);
+    let width = ui.available_width();
+    if common::primary_button(ui, form.is_complete(), &text, width).clicked() {
+        actions.push(Action::Connect);
+    }
 }
 
-/// `waiting` is set while an attempt to connect is under way.
-pub fn show(
-    ui: &mut Ui,
-    form: &mut Form,
-    waiting: Option<Option<&str>>,
-    redirect_port: u16,
-    actions: &mut Vec<Action>,
-) {
+/// The first start. `signing_in` is set while an attempt is under way.
+pub fn show(ui: &mut Ui, form: &mut Form, signing_in: bool, actions: &mut Vec<Action>) {
     let p = palette(ui);
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.vertical_centered(|ui| {
-            ui.set_max_width(560.0);
+            ui.set_max_width(420.0);
             ui.add_space(28.0);
             ui.label(RichText::new(icon::PATH).size(40.0).color(p.accent));
             ui.label(RichText::new("Connect to FitTrackee").font(theme::semibold(24.0)));
-            ui.label(
-                RichText::new("Needed once per instance. Your password stays in the browser.")
-                    .color(p.muted),
-            );
+            ui.label(RichText::new("Sign in as you would on the website.").color(p.muted));
             ui.add_space(14.0);
 
-            let instance = InstanceUrl::parse(&form.instance);
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                step(ui, 1, "Your instance", |ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut form.instance)
-                            .hint_text("fit.example.org")
-                            .desired_width(f32::INFINITY),
-                    );
-                    match &instance {
-                        Ok(url) if url.is_insecure() => {
-                            ui.colored_label(
-                                p.warning,
-                                format!(
-                                    "{}  Without https your data can be read on the network.",
-                                    icon::WARNING
-                                ),
-                            );
-                        }
-                        Err(error) if !form.instance.trim().is_empty() => {
+                common::card(ui, |ui| {
+                    ui.add_enabled_ui(!signing_in, |ui| {
+                        field(
+                            ui,
+                            "Instance",
+                            TextEdit::singleline(&mut form.instance).hint_text("fit.example.org"),
+                        );
+                        if let Err(error) = InstanceUrl::parse(&form.instance)
+                            && !form.instance.trim().is_empty()
+                        {
                             ui.colored_label(p.danger, error.to_string());
                         }
-                        _ => {}
-                    }
-                });
-
-                step(ui, 2, "Register the uploader as an app there", |ui| {
-                    ui.label(
-                        RichText::new("Open the page, choose any name and enter these values:")
-                            .color(p.muted),
-                    );
-                    copy_row(ui, "Redirect URL", &auth::redirect_uri(redirect_port));
-                    copy_row(ui, "Scopes", &auth::SCOPES.join(" "));
-                    let text = format!("{}  Open registration page", icon::ARROW_SQUARE_OUT);
-                    if ui
-                        .add_enabled(instance.is_ok(), egui::Button::new(text))
-                        .clicked()
-                        && let Ok(url) = &instance
-                    {
-                        ui.ctx()
-                            .open_url(egui::OpenUrl::new_tab(auth::app_registration_url(url)));
-                    }
-                });
-
-                step(ui, 3, "Enter what FitTrackee shows you", |ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut form.client_id)
-                            .id_salt("client_id")
-                            .hint_text("Client ID")
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add(
-                        TextEdit::singleline(&mut form.client_secret)
-                            .id_salt("client_secret")
-                            .hint_text(if form.secret_saved {
-                                "Client secret (leave empty to use the stored one)"
-                            } else {
-                                "Client secret"
-                            })
-                            .password(true)
-                            .desired_width(f32::INFINITY),
-                    );
-                });
-
-                if let Some(error) = &form.error {
-                    common::card(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(icon::WARNING).color(p.danger));
-                            ui.add(egui::Label::new(error).wrap());
-                        });
-                        if form.offer_token_file {
-                            ui.checkbox(
-                                &mut form.allow_token_file,
-                                "Keep tokens in an unencrypted private file instead",
-                            );
-                        }
+                        field(ui, "Email", TextEdit::singleline(&mut form.email));
+                        password_fields(ui, form, actions);
                     });
-                }
-
-                ui.add_space(6.0);
-                match waiting {
-                    Some(url) => waiting_for_browser(ui, url, actions),
-                    None => {
-                        let text = format!("{}  Connect in the browser", icon::PLUGS_CONNECTED);
-                        let width = ui.available_width();
-                        if common::primary_button(ui, form.is_complete(), &text, width).clicked() {
-                            actions.push(Action::Connect);
-                        }
-                    }
-                }
+                    submit(ui, form, signing_in, Action::CancelConnect, actions);
+                });
             });
             ui.add_space(24.0);
         });
     });
+}
+
+/// The dialog asking for the password of a known account.
+pub fn prompt(
+    ctx: &egui::Context,
+    form: &mut Form,
+    signing_in: bool,
+    waiting_uploads: usize,
+    actions: &mut Vec<Action>,
+) {
+    let response = egui::Modal::new(egui::Id::unique("password_prompt")).show(ctx, |ui| {
+        let p = palette(ui);
+        ui.set_width(360.0);
+        ui.heading("Sign in again");
+        let instance = InstanceUrl::parse(&form.instance)
+            .map_or_else(|_| form.instance.clone(), |url| url.display_name());
+        ui.add(
+            egui::Label::new(RichText::new(format!("{} on {instance}", form.email)).color(p.muted))
+                .wrap(),
+        );
+        if waiting_uploads > 0 {
+            ui.label(format!(
+                "{waiting_uploads} upload(s) continue once you are signed in."
+            ));
+        }
+        ui.add_space(6.0);
+        ui.add_enabled_ui(!signing_in, |ui| password_fields(ui, form, actions));
+        submit(ui, form, signing_in, Action::CancelSignIn, actions);
+        if !signing_in {
+            ui.horizontal(|ui| {
+                if ui.button("Not now").clicked() {
+                    actions.push(Action::CancelSignIn);
+                }
+                if ui.button("Use another account").clicked() {
+                    actions.push(Action::Disconnect);
+                }
+            });
+        }
+    });
+    if response.should_close() {
+        actions.push(Action::CancelSignIn);
+    }
 }

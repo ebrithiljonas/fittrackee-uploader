@@ -1,119 +1,266 @@
-//! Token renewal against a mock server.
+//! Signing in and staying signed in, against a mock server.
 
 #![allow(clippy::unwrap_used)]
 
 use std::sync::Arc;
 
 use ftu_core::{
-    api::{ApiError, http_client},
-    auth::{MemoryStore, SecretStore, Secrets, Session, TokenSet, account},
+    api::{ApiError, http_client, models::NewWorkout},
+    auth::{AuthError, MemoryStore, SecretStore, Secrets, Session, account},
     instance::InstanceUrl,
 };
 use serde_json::json;
 use wiremock::{
-    Mock, MockServer, ResponseTemplate,
-    matchers::{body_string_contains, header, method, path},
+    Match, Mock, MockServer, Request, ResponseTemplate,
+    matchers::{body_json, header, method, path},
 };
 
-async fn session(server: &MockServer, store: Arc<MemoryStore>, expires_at: i64) -> Arc<Session> {
-    let instance = InstanceUrl::parse(&server.uri()).unwrap();
-    let secrets = Secrets {
-        client_secret: "shh".into(),
-        tokens: TokenSet {
-            access_token: "old".into(),
-            refresh_token: Some("refresh-1".into()),
-            expires_at,
-        },
-    };
-    store.save(&account(&instance, "id"), &secrets).unwrap();
-    Session::restore(http_client().unwrap(), instance, "id".into(), store)
-        .await
-        .unwrap()
-        .unwrap()
+const EMAIL: &str = "sam@example.test";
+
+struct NoAuthorizationHeader;
+
+impl Match for NoAuthorizationHeader {
+    fn matches(&self, request: &Request) -> bool {
+        !request.headers.contains_key("authorization")
+    }
 }
 
-async fn mount_profile(server: &MockServer, token: &str) {
-    Mock::given(method("GET"))
-        .and(path("/api/auth/profile"))
-        .and(header("authorization", format!("Bearer {token}").as_str()))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"data": {"username": "sam"}})),
+fn instance(server: &MockServer) -> InstanceUrl {
+    InstanceUrl::parse(&server.uri()).unwrap()
+}
+
+fn with_session(response: ResponseTemplate, name: &str) -> ResponseTemplate {
+    response
+        .append_header(
+            "set-cookie",
+            format!("access_token_cookie={name}; Secure; HttpOnly; Path=/").as_str(),
         )
-        .mount(server)
-        .await;
+        .append_header(
+            "set-cookie",
+            format!("csrf_access_token=csrf-{name}; Secure; Path=/").as_str(),
+        )
 }
 
-async fn mount_refresh(server: &MockServer, response: ResponseTemplate, calls: u64) {
+fn cookie(name: &str) -> String {
+    format!("access_token_cookie={name}; csrf_access_token=csrf-{name}")
+}
+
+fn profile() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({"data": {"username": "sam"}}))
+}
+
+async fn mount_login(server: &MockServer, password: &str, response: ResponseTemplate, calls: u64) {
     Mock::given(method("POST"))
-        .and(path("/api/oauth/token"))
-        .and(body_string_contains("grant_type=refresh_token"))
-        .and(body_string_contains("refresh_token=refresh-1"))
-        .and(body_string_contains("client_secret=shh"))
+        .and(path("/api/auth/login"))
+        .and(body_json(json!({"email": EMAIL, "password": password})))
         .respond_with(response)
         .expect(calls)
         .mount(server)
         .await;
 }
 
-fn new_token() -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({
-        "access_token": "new", "refresh_token": "refresh-2", "expires_in": 864000,
-        "scope": "profile:read", "token_type": "Bearer"
-    }))
+async fn mount_profile(server: &MockServer, session: &str, response: ResponseTemplate) {
+    Mock::given(method("GET"))
+        .and(path("/api/auth/profile"))
+        .and(header("cookie", cookie(session).as_str()))
+        .and(NoAuthorizationHeader)
+        .respond_with(response)
+        .mount(server)
+        .await;
+}
+
+fn remembered(server: &MockServer, password: &str) -> Arc<MemoryStore> {
+    let store = Arc::new(MemoryStore::default());
+    let secrets = Secrets {
+        password: password.into(),
+    };
+    store
+        .save(&account(&instance(server), EMAIL), &secrets)
+        .unwrap();
+    store
+}
+
+async fn restore(server: &MockServer, store: Arc<MemoryStore>) -> Arc<Session> {
+    Session::restore(
+        http_client().unwrap(),
+        instance(server),
+        EMAIL.into(),
+        store,
+    )
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+async fn sign_in(
+    server: &MockServer,
+    password: &str,
+    store: Option<Arc<MemoryStore>>,
+) -> Result<Arc<Session>, AuthError> {
+    Session::sign_in(
+        http_client().unwrap(),
+        instance(server),
+        EMAIL.into(),
+        password.into(),
+        store.map(|s| s as Arc<dyn SecretStore>),
+    )
+    .await
+}
+
+fn stored(server: &MockServer, store: &MemoryStore) -> Option<Secrets> {
+    store.load(&account(&instance(server), EMAIL)).unwrap()
 }
 
 #[tokio::test]
-async fn concurrent_requests_refresh_an_expired_token_once_and_store_it() {
+async fn keeps_the_password_only_when_asked_to() {
     let server = MockServer::start().await;
-    mount_profile(&server, "new").await;
-    mount_refresh(&server, new_token(), 1).await;
+    mount_login(
+        &server,
+        "pw",
+        with_session(ResponseTemplate::new(200), "a"),
+        2,
+    )
+    .await;
     let store = Arc::new(MemoryStore::default());
-    let client = session(&server, store.clone(), 0).await.client();
+
+    let session = sign_in(&server, "pw", None).await.unwrap();
+    assert!(!session.remembers_password());
+    assert_eq!(stored(&server, &store), None);
+
+    let session = sign_in(&server, "pw", Some(store.clone())).await.unwrap();
+    assert!(session.remembers_password());
+    assert_eq!(stored(&server, &store).unwrap().password, "pw");
+}
+
+#[tokio::test]
+async fn a_wrong_password_is_reported_and_not_stored() {
+    let server = MockServer::start().await;
+    mount_login(&server, "no", ResponseTemplate::new(401), 1).await;
+    let store = Arc::new(MemoryStore::default());
+    assert!(matches!(
+        sign_in(&server, "no", Some(store.clone())).await,
+        Err(AuthError::InvalidCredentials)
+    ));
+    assert_eq!(stored(&server, &store), None);
+}
+
+#[tokio::test]
+async fn a_login_without_cookies_is_an_unsupported_version() {
+    let server = MockServer::start().await;
+    let old = ResponseTemplate::new(200).set_body_json(json!({"auth_token": "t"}));
+    mount_login(&server, "pw", old, 1).await;
+    assert!(matches!(
+        sign_in(&server, "pw", None).await,
+        Err(AuthError::Unsupported)
+    ));
+}
+
+#[tokio::test]
+async fn concurrent_requests_sign_in_once() {
+    let server = MockServer::start().await;
+    mount_login(
+        &server,
+        "pw",
+        with_session(ResponseTemplate::new(200), "a"),
+        1,
+    )
+    .await;
+    mount_profile(&server, "a", profile()).await;
+    let client = restore(&server, remembered(&server, "pw")).await.client();
 
     let (a, b, c) = tokio::join!(client.profile(), client.profile(), client.profile());
     a.unwrap();
     b.unwrap();
     c.unwrap();
-
-    let saved = store
-        .load(&account(client.instance(), "id"))
-        .unwrap()
-        .unwrap();
-    assert_eq!(saved.tokens.access_token, "new");
-    assert_eq!(saved.tokens.refresh_token.as_deref(), Some("refresh-2"));
 }
 
 #[tokio::test]
-async fn adopts_a_token_renewed_by_another_process() {
+async fn takes_over_the_session_the_server_extends() {
     let server = MockServer::start().await;
-    mount_profile(&server, "theirs").await;
-    Mock::given(header("authorization", "Bearer old"))
-        .respond_with(ResponseTemplate::new(401))
-        .mount(&server)
-        .await;
-    mount_refresh(&server, new_token(), 0).await;
-    let store = Arc::new(MemoryStore::default());
-    let client = session(&server, store.clone(), i64::MAX / 2).await.client();
+    mount_login(
+        &server,
+        "pw",
+        with_session(ResponseTemplate::new(200), "a"),
+        1,
+    )
+    .await;
+    mount_profile(&server, "a", with_session(profile(), "b")).await;
+    mount_profile(&server, "b", profile()).await;
+    let client = sign_in(&server, "pw", None).await.unwrap().client();
 
-    let key = account(client.instance(), "id");
-    let mut secrets = store.load(&key).unwrap().unwrap();
-    secrets.tokens.access_token = "theirs".into();
-    store.save(&key, &secrets).unwrap();
-
+    client.profile().await.unwrap();
     client.profile().await.unwrap();
 }
 
 #[tokio::test]
-async fn asks_to_reconnect_when_the_refresh_token_is_dead() {
-    // Both error formats FitTrackee uses.
-    for body in [
-        json!({"error": "invalid_grant"}),
-        json!({"status": "error", "message": "invalid_grant"}),
-    ] {
-        let server = MockServer::start().await;
-        mount_refresh(&server, ResponseTemplate::new(400).set_body_json(body), 1).await;
-        let store = Arc::new(MemoryStore::default());
-        let client = session(&server, store, 0).await.client();
+async fn changing_requests_carry_the_csrf_token() {
+    let server = MockServer::start().await;
+    mount_login(
+        &server,
+        "pw",
+        with_session(ResponseTemplate::new(200), "a"),
+        1,
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path("/api/workouts"))
+        .and(header("cookie", cookie("a").as_str()))
+        .and(header("x-csrf-token", "csrf-a"))
+        .and(NoAuthorizationHeader)
+        .respond_with(
+            ResponseTemplate::new(201)
+                .set_body_json(json!({"status": "created", "data": {"workouts": []}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = sign_in(&server, "pw", None).await.unwrap().client();
+    client
+        .upload_file("run.gpx", b"x".to_vec(), &NewWorkout::default())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn signs_in_again_when_the_session_has_ended() {
+    let server = MockServer::start().await;
+    mount_login(
+        &server,
+        "pw",
+        with_session(ResponseTemplate::new(200), "new"),
+        1,
+    )
+    .await;
+    mount_profile(&server, "new", profile()).await;
+    let client = restore(&server, remembered(&server, "pw")).await.client();
+    client.profile().await.unwrap();
+
+    server.reset().await;
+    mount_profile(&server, "new", ResponseTemplate::new(401)).await;
+    mount_profile(&server, "newer", profile()).await;
+    mount_login(
+        &server,
+        "pw",
+        with_session(ResponseTemplate::new(200), "newer"),
+        1,
+    )
+    .await;
+    client.profile().await.unwrap();
+}
+
+#[tokio::test]
+async fn without_a_stored_password_an_ended_session_stays_ended() {
+    let server = MockServer::start().await;
+    mount_login(
+        &server,
+        "pw",
+        with_session(ResponseTemplate::new(200), "a"),
+        1,
+    )
+    .await;
+    mount_profile(&server, "a", ResponseTemplate::new(401)).await;
+    let client = sign_in(&server, "pw", None).await.unwrap().client();
+    for _ in 0..2 {
         assert!(matches!(
             client.profile().await,
             Err(ApiError::Unauthorized)
@@ -122,33 +269,88 @@ async fn asks_to_reconnect_when_the_refresh_token_is_dead() {
 }
 
 #[tokio::test]
-async fn a_server_outage_does_not_end_the_connection() {
+async fn a_refused_stored_password_is_tried_once() {
     let server = MockServer::start().await;
-    mount_refresh(&server, ResponseTemplate::new(502), 1).await;
-    let store = Arc::new(MemoryStore::default());
-    let client = session(&server, store.clone(), 0).await.client();
-    assert!(matches!(client.profile().await, Err(ApiError::Refresh(_))));
-    assert!(
-        store
-            .load(&account(client.instance(), "id"))
-            .unwrap()
-            .is_some()
-    );
+    mount_login(&server, "outdated", ResponseTemplate::new(401), 1).await;
+    let store = remembered(&server, "outdated");
+    let client = restore(&server, store.clone()).await.client();
+    for _ in 0..3 {
+        assert!(matches!(
+            client.profile().await,
+            Err(ApiError::Unauthorized)
+        ));
+    }
+
+    // A password stored meanwhile, e.g. by the command line, is used.
+    mount_login(
+        &server,
+        "fresh",
+        with_session(ResponseTemplate::new(200), "a"),
+        1,
+    )
+    .await;
+    mount_profile(&server, "a", profile()).await;
+    let secrets = Secrets {
+        password: "fresh".into(),
+    };
+    store
+        .save(&account(client.instance(), EMAIL), &secrets)
+        .unwrap();
+    client.profile().await.unwrap();
 }
 
 #[tokio::test]
-async fn disconnecting_revokes_and_forgets() {
+async fn a_server_outage_does_not_ask_for_the_password() {
     let server = MockServer::start().await;
+    mount_login(&server, "pw", ResponseTemplate::new(502), 1).await;
+    let store = remembered(&server, "pw");
+    let client = restore(&server, store.clone()).await.client();
+    assert!(matches!(client.profile().await, Err(ApiError::SignIn(_))));
+    assert!(stored(&server, &store).is_some());
+}
+
+#[tokio::test]
+async fn forgetting_the_password_keeps_the_session() {
+    let server = MockServer::start().await;
+    mount_login(
+        &server,
+        "pw",
+        with_session(ResponseTemplate::new(200), "a"),
+        1,
+    )
+    .await;
+    mount_profile(&server, "a", profile()).await;
+    let store = Arc::new(MemoryStore::default());
+    let session = sign_in(&server, "pw", Some(store.clone())).await.unwrap();
+    session.forget_password().await.unwrap();
+    assert_eq!(stored(&server, &store), None);
+    session.client().profile().await.unwrap();
+}
+
+#[tokio::test]
+async fn signing_out_ends_the_session_and_forgets_the_password() {
+    let server = MockServer::start().await;
+    mount_login(
+        &server,
+        "pw",
+        with_session(ResponseTemplate::new(200), "a"),
+        1,
+    )
+    .await;
     Mock::given(method("POST"))
-        .and(path("/api/oauth/revoke"))
-        .and(body_string_contains("token=old"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .and(path("/api/auth/logout"))
+        .and(header("cookie", cookie("a").as_str()))
+        .and(header("x-csrf-token", "csrf-a"))
+        .respond_with(ResponseTemplate::new(200))
         .expect(1)
         .mount(&server)
         .await;
     let store = Arc::new(MemoryStore::default());
-    let session = session(&server, store.clone(), i64::MAX / 2).await;
-    session.disconnect().await.unwrap();
-    let key = session.app().account();
-    assert!(store.load(&key).unwrap().is_none());
+    let session = sign_in(&server, "pw", Some(store.clone())).await.unwrap();
+    session.sign_out().await.unwrap();
+    assert_eq!(stored(&server, &store), None);
+    assert!(matches!(
+        session.client().profile().await,
+        Err(ApiError::Unauthorized)
+    ));
 }

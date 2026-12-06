@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Align, Layout, RichText, TextEdit, Ui, vec2};
+use eframe::egui::{self, Align, Layout, RichText, TextEdit, Ui};
 use egui_phosphor::regular as icon;
 use ftu_core::config::{Config, SortOrder, Theme};
 
@@ -74,6 +74,7 @@ pub fn show(
     ui: &mut Ui,
     config: &mut Config,
     account: Option<&Account>,
+    password_saved: bool,
     actions: &mut Vec<Action>,
 ) {
     let p = palette(ui);
@@ -109,7 +110,7 @@ pub fn show(
                             ui.set_width(width);
                             ui.add_space(20.0);
                             ui.label(RichText::new("Settings").font(theme::semibold(22.0)));
-                            body(ui, config, account, actions);
+                            body(ui, config, account, password_saved, actions);
                             ui.add_space(20.0);
                         });
                     });
@@ -117,7 +118,13 @@ pub fn show(
         });
 }
 
-fn body(ui: &mut Ui, config: &mut Config, account: Option<&Account>, actions: &mut Vec<Action>) {
+fn body(
+    ui: &mut Ui,
+    config: &mut Config,
+    account: Option<&Account>,
+    password_saved: bool,
+    actions: &mut Vec<Action>,
+) {
     let p = palette(ui);
     section(ui, icon::USER_CIRCLE, "Account", |ui| {
         ui.horizontal(|ui| {
@@ -133,8 +140,19 @@ fn body(ui: &mut Ui, config: &mut Config, account: Option<&Account>, actions: &m
                 {
                     actions.push(Action::Disconnect);
                 }
+                if password_saved
+                    && ui
+                        .button(format!("{}  Forget saved password", icon::KEY))
+                        .clicked()
+                {
+                    actions.push(Action::ForgetPassword);
+                }
             });
         });
+        ui.checkbox(
+            &mut config.allow_token_file,
+            "Without a system keyring, keep the password in an unencrypted private file",
+        );
     });
 
     section(ui, icon::FOLDERS, "Files", |ui| {
@@ -198,27 +216,6 @@ fn body(ui: &mut Ui, config: &mut Config, account: Option<&Account>, actions: &m
             RichText::new("Use {z}, {x} and {y}. Check the usage policy of the provider.")
                 .size(11.5)
                 .color(p.muted),
-        );
-    });
-
-    section(ui, icon::PLUGS, "Connection", |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Local port for signing in");
-            ui.add_sized(
-                vec2(80.0, 26.0),
-                egui::DragValue::new(&mut config.redirect_port)
-                    .range(1024..=65535)
-                    .speed(0.0),
-            );
-        });
-        ui.label(
-            RichText::new("Must match the redirect URL of the app registered on your instance.")
-                .size(11.5)
-                .color(p.muted),
-        );
-        ui.checkbox(
-            &mut config.allow_token_file,
-            "Without a system keyring, keep tokens in an unencrypted private file",
         );
     });
 }

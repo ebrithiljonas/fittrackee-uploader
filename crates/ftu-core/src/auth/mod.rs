@@ -1,36 +1,28 @@
-//! Connecting to an instance with OAuth 2.0.
+//! Signing in to an instance with email and password, the way its web interface does.
 
-mod loopback;
-mod oauth;
 mod session;
 mod store;
+mod web;
 
-pub use loopback::CallbackListener;
-pub use oauth::{App, SCOPES, account, app_registration_url, redirect_uri};
-pub use session::{Authorization, Session};
+pub use session::{Session, account, forget_password};
 pub use store::{
-    FileStore, KeyringStore, MemoryStore, SecretStore, Secrets, StoreError, TokenSet, open_store,
+    FileStore, KeyringStore, MemoryStore, SecretStore, Secrets, StoreError, open_store,
 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
-    #[error(
-        "port {port} is not available ({source}). Close the program using it or choose another \
-         port in the settings and in the app registered on your instance"
-    )]
-    Bind { port: u16, source: std::io::Error },
-    #[error("access was not granted")]
-    Denied,
-    #[error("no answer from the browser in time")]
-    TimedOut,
-    #[error("the authorization is no longer valid, please connect again")]
-    InvalidGrant,
-    #[error("the instance does not accept the client id and secret")]
-    InvalidClient,
+    #[error("email or password is wrong, or the account is not active")]
+    InvalidCredentials,
+    #[error("this FitTrackee version signs in differently, version 1.4.0b2 or newer is needed")]
+    Unsupported,
+    #[error("too many requests, please wait a moment and try again")]
+    RateLimited,
+    #[error("the server redirects to {0}, please use that address instead")]
+    Redirected(String),
     #[error("could not reach the server: {0}")]
     Network(String),
-    #[error("authorization failed: {0}")]
-    Protocol(String),
+    #[error("signing in failed: {0}")]
+    Server(String),
     #[error(transparent)]
     Store(#[from] StoreError),
 }

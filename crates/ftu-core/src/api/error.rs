@@ -4,8 +4,8 @@ use reqwest::StatusCode;
 pub enum ApiError {
     #[error("could not reach the server: {0}")]
     Network(#[from] reqwest::Error),
-    /// The access token is not accepted and could not be renewed.
-    #[error("the connection to FitTrackee has expired, please connect again")]
+    /// The session is not accepted and there is no way to sign in again without the user.
+    #[error("you are signed out of FitTrackee, please sign in again")]
     Unauthorized,
     #[error("FitTrackee refused the request: {message}")]
     Rejected { status: StatusCode, message: String },
@@ -17,8 +17,8 @@ pub enum ApiError {
     Redirected(String),
     #[error("unexpected answer from the server ({0}); is this a FitTrackee instance?")]
     UnexpectedResponse(String),
-    #[error("could not renew the access token: {0}")]
-    Refresh(String),
+    #[error("could not sign in again: {0}")]
+    SignIn(String),
 }
 
 impl ApiError {
@@ -35,7 +35,7 @@ impl ApiError {
     /// Whether the same request may succeed later without any change by the user.
     pub fn is_transient(&self) -> bool {
         match self {
-            Self::Network(_) | Self::RateLimited => true,
+            Self::Network(_) | Self::RateLimited | Self::SignIn(_) => true,
             Self::Rejected { status, .. } => matches!(status.as_u16(), 502..=504),
             _ => false,
         }

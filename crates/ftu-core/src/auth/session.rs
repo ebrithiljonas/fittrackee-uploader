@@ -1,214 +1,228 @@
-//! A connection to an instance: obtaining it, keeping its token valid and ending it.
+//! A signed in account: obtaining the session, keeping it valid and ending it.
+//!
+//! The session cookies live in memory only. What can be stored is the password, and only if the
+//! user asked for that.
 
-use std::{sync::Arc, time::Duration};
-
-use tokio::sync::Mutex;
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicBool, Ordering},
+};
 
 use super::{
     AuthError,
-    loopback::CallbackListener,
-    oauth::{self, App, Pending},
-    store::{SecretStore, Secrets, StoreError, TokenSet},
+    store::{SecretStore, Secrets, StoreError},
+    web,
 };
 use crate::{
-    api::{ApiClient, ApiError, TokenFuture, TokenSource},
-    config::Config,
+    api::{ApiClient, ApiError, Cookies, SessionFuture, SessionSource},
     instance::InstanceUrl,
 };
 
-/// Tokens are renewed this long before they actually expire.
-const EXPIRY_MARGIN_SECONDS: i64 = 120;
-
-/// An authorization in progress: show [`Authorization::url`] to the user, then await
-/// [`Authorization::complete`]. Dropping either cancels it.
-#[derive(Debug)]
-pub struct Authorization {
-    http: reqwest::Client,
-    app: App,
-    listener: CallbackListener,
-    pending: Pending,
+/// Key under which the password of an account is stored.
+pub fn account(instance: &InstanceUrl, email: &str) -> String {
+    format!("{email}@{instance}")
 }
 
-impl Authorization {
-    pub async fn start(
-        http: reqwest::Client,
-        app: App,
-        redirect_port: u16,
-    ) -> Result<Self, AuthError> {
-        let listener = CallbackListener::bind(redirect_port).await?;
-        let pending = oauth::begin(&app, listener.port())?;
-        Ok(Self {
-            http,
-            app,
-            listener,
-            pending,
-        })
-    }
-
-    pub fn url(&self) -> &str {
-        &self.pending.url
-    }
-
-    pub async fn complete(
-        self,
-        store: Arc<dyn SecretStore>,
-        timeout: Duration,
-    ) -> Result<Arc<Session>, AuthError> {
-        let code = self.listener.wait(&self.pending.state, timeout).await?;
-        let tokens = oauth::exchange(&self.http, &self.app, self.pending, code).await?;
-        let session = Session::new(self.http, self.app, store, tokens);
-        session.persist(&*session.tokens.lock().await).await?;
-        Ok(Arc::new(session))
-    }
+/// Removes a remembered password, if there is one.
+pub async fn forget_password(
+    store: Arc<dyn SecretStore>,
+    instance: &InstanceUrl,
+    email: &str,
+) -> Result<(), StoreError> {
+    let account = account(instance, email);
+    blocking(move || store.delete(&account)).await
 }
 
 #[derive(Debug)]
 pub struct Session {
     http: reqwest::Client,
-    app: App,
-    store: Arc<dyn SecretStore>,
-    /// Held across a refresh, so concurrent requests renew the token only once.
-    tokens: Mutex<TokenSet>,
+    instance: InstanceUrl,
+    email: String,
+    /// Where the password is remembered. Without one, an ended session stays ended.
+    store: Option<Arc<dyn SecretStore>>,
+    remembers: AtomicBool,
+    cookies: Mutex<Option<Cookies>>,
+    /// Held while signing in, so concurrent requests do it only once. Contains a stored password
+    /// the server refused, which is not tried again.
+    signing_in: tokio::sync::Mutex<Option<String>>,
 }
 
 impl Session {
-    fn new(http: reqwest::Client, app: App, store: Arc<dyn SecretStore>, tokens: TokenSet) -> Self {
+    fn new(
+        http: reqwest::Client,
+        instance: InstanceUrl,
+        email: String,
+        store: Option<Arc<dyn SecretStore>>,
+        cookies: Option<Cookies>,
+    ) -> Self {
         Self {
             http,
-            app,
+            instance,
+            email,
+            remembers: AtomicBool::new(store.is_some()),
             store,
-            tokens: Mutex::new(tokens),
+            cookies: Mutex::new(cookies),
+            signing_in: tokio::sync::Mutex::new(None),
         }
     }
 
-    /// Resumes a stored connection, if there is one. Does not contact the server.
+    /// Signs in with a password the user typed. It is kept only if a store to `remember` it in
+    /// is given.
+    pub async fn sign_in(
+        http: reqwest::Client,
+        instance: InstanceUrl,
+        email: String,
+        password: String,
+        remember: Option<Arc<dyn SecretStore>>,
+    ) -> Result<Arc<Self>, AuthError> {
+        let cookies = web::login(&http, &instance, &email, &password).await?;
+        if let Some(store) = remember.clone() {
+            let account = account(&instance, &email);
+            blocking(move || store.save(&account, &Secrets { password })).await?;
+        }
+        Ok(Arc::new(Self::new(
+            http,
+            instance,
+            email,
+            remember,
+            Some(cookies),
+        )))
+    }
+
+    /// Resumes an account whose password is remembered. Does not contact the server; that
+    /// happens with the first request.
     pub async fn restore(
         http: reqwest::Client,
         instance: InstanceUrl,
-        client_id: String,
+        email: String,
         store: Arc<dyn SecretStore>,
     ) -> Result<Option<Arc<Self>>, AuthError> {
-        let account = oauth::account(&instance, &client_id);
-        let Some(secrets) = load(&store, account).await? else {
+        if load(store.clone(), account(&instance, &email))
+            .await?
+            .is_none()
+        {
             return Ok(None);
-        };
-        let app = App {
+        }
+        Ok(Some(Arc::new(Self::new(
+            http,
             instance,
-            client_id,
-            client_secret: secrets.client_secret,
-        };
-        Ok(Some(Arc::new(Self::new(http, app, store, secrets.tokens))))
+            email,
+            Some(store),
+            None,
+        ))))
     }
 
-    /// Resumes the connection named in the configuration, if it names one.
-    pub async fn restore_configured(
-        http: reqwest::Client,
-        config: &Config,
-        store: Arc<dyn SecretStore>,
-    ) -> Result<Option<Arc<Self>>, AuthError> {
-        let (Some(url), Some(client_id)) = (&config.instance_url, &config.client_id) else {
-            return Ok(None);
-        };
-        let instance = InstanceUrl::parse(url).map_err(|e| AuthError::Protocol(e.to_string()))?;
-        Self::restore(http, instance, client_id.clone(), store).await
+    pub fn instance(&self) -> &InstanceUrl {
+        &self.instance
     }
 
-    pub fn app(&self) -> &App {
-        &self.app
+    pub fn email(&self) -> &str {
+        &self.email
+    }
+
+    pub fn remembers_password(&self) -> bool {
+        self.remembers.load(Ordering::SeqCst)
     }
 
     pub fn client(self: &Arc<Self>) -> ApiClient {
-        ApiClient::new(self.http.clone(), self.app.instance.clone(), self.clone())
+        ApiClient::new(self.http.clone(), self.instance.clone(), self.clone())
     }
 
-    /// Forgets the connection. The local secrets are removed even if the server cannot be told,
-    /// in which case the error is returned.
-    pub async fn disconnect(&self) -> Result<(), AuthError> {
-        let tokens = self.tokens.lock().await;
-        let revoked = oauth::revoke(&self.http, &self.app, &tokens.access_token).await;
-        let store = self.store.clone();
-        let account = self.app.account();
-        blocking(move || store.delete(&account)).await?;
-        revoked
-    }
-
-    async fn persist(&self, tokens: &TokenSet) -> Result<(), AuthError> {
-        let store = self.store.clone();
-        let account = self.app.account();
-        let secrets = Secrets {
-            client_secret: self.app.client_secret.clone(),
-            tokens: tokens.clone(),
-        };
-        blocking(move || store.save(&account, &secrets)).await?;
+    /// Deletes the stored password. The current session goes on until it ends.
+    pub async fn forget_password(&self) -> Result<(), AuthError> {
+        if let Some(store) = self.store.clone() {
+            forget_password(store, &self.instance, &self.email).await?;
+        }
+        self.remembers.store(false, Ordering::SeqCst);
         Ok(())
     }
 
-    async fn refresh_locked(&self, tokens: &mut TokenSet) -> Result<(), ApiError> {
-        // Another process (the CLI next to the GUI) may have renewed the token already, which
-        // revoked ours.
-        let stored = load(&self.store, self.app.account())
+    /// Forgets the password and ends the session. The password is removed even if the server
+    /// cannot be told, in which case the error is returned.
+    pub async fn sign_out(&self) -> Result<(), AuthError> {
+        // Nobody may sign in again in between.
+        let _signing_in = self.signing_in.lock().await;
+        let forgotten = self.forget_password().await;
+        let cookies = self.current().take();
+        let ended = match cookies {
+            Some(cookies) => web::logout(&self.http, &self.instance, &cookies).await,
+            None => Ok(()),
+        };
+        forgotten.and(ended)
+    }
+
+    fn current(&self) -> std::sync::MutexGuard<'_, Option<Cookies>> {
+        self.cookies.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Signs in with the stored password.
+    async fn sign_in_again(&self, refused: &mut Option<String>) -> Result<Cookies, ApiError> {
+        let Some(store) = self.store.clone().filter(|_| self.remembers_password()) else {
+            return Err(ApiError::Unauthorized);
+        };
+        // Read every time: the user may have stored a new one from the command line meanwhile.
+        let secrets = load(store, account(&self.instance, &self.email))
             .await
-            .map_err(|e| ApiError::Refresh(e.to_string()))?;
-        match stored {
-            Some(secrets) if secrets.tokens.access_token != tokens.access_token => {
-                *tokens = secrets.tokens;
-                if !expiring(tokens) {
-                    return Ok(());
-                }
-            }
-            _ => {}
+            .map_err(|e| ApiError::SignIn(e.to_string()))?
+            .ok_or(ApiError::Unauthorized)?;
+        if refused.as_ref() == Some(&secrets.password) {
+            return Err(ApiError::Unauthorized);
         }
-        let refresh_token = tokens.refresh_token.clone().ok_or(ApiError::Unauthorized)?;
-        match oauth::refresh(&self.http, &self.app, &refresh_token).await {
-            Ok(new) => {
-                *tokens = new;
-                // The old refresh token is gone, so keep going with the new one even if it
-                // cannot be saved.
-                if let Err(error) = self.persist(tokens).await {
-                    tracing::error!(%error, "could not save the renewed token");
-                }
-                Ok(())
+        match web::login(&self.http, &self.instance, &self.email, &secrets.password).await {
+            Ok(cookies) => {
+                *self.current() = Some(cookies.clone());
+                Ok(cookies)
             }
-            Err(AuthError::InvalidGrant | AuthError::InvalidClient) => Err(ApiError::Unauthorized),
-            Err(error) => Err(ApiError::Refresh(error.to_string())),
+            Err(AuthError::InvalidCredentials) => {
+                // Trying again would only run into the rate limit.
+                *refused = Some(secrets.password);
+                Err(ApiError::Unauthorized)
+            }
+            Err(AuthError::RateLimited) => Err(ApiError::RateLimited),
+            Err(error) => Err(ApiError::SignIn(error.to_string())),
         }
     }
 }
 
-fn expiring(tokens: &TokenSet) -> bool {
-    tokens.expires_at - oauth::unix_now() < EXPIRY_MARGIN_SECONDS
-}
-
-impl TokenSource for Session {
-    fn access_token(&self) -> TokenFuture<'_> {
+impl SessionSource for Session {
+    fn cookies(&self) -> SessionFuture<'_> {
         Box::pin(async move {
-            let mut tokens = self.tokens.lock().await;
-            if expiring(&tokens) {
-                self.refresh_locked(&mut tokens).await?;
+            if let Some(cookies) = self.current().clone() {
+                return Ok(cookies);
             }
-            Ok(tokens.access_token.clone())
+            let mut refused = self.signing_in.lock().await;
+            if let Some(cookies) = self.current().clone() {
+                return Ok(cookies);
+            }
+            self.sign_in_again(&mut refused).await
         })
     }
 
-    fn renew<'a>(&'a self, rejected: &'a str) -> TokenFuture<'a> {
+    fn renew<'a>(&'a self, rejected: &'a Cookies) -> SessionFuture<'a> {
         Box::pin(async move {
-            let mut tokens = self.tokens.lock().await;
-            if tokens.access_token == rejected {
-                self.refresh_locked(&mut tokens).await?;
+            let mut refused = self.signing_in.lock().await;
+            {
+                let mut current = self.current();
+                match current.as_ref() {
+                    // Someone else was quicker.
+                    Some(cookies) if cookies != rejected => return Ok(cookies.clone()),
+                    _ => *current = None,
+                }
             }
-            if tokens.access_token == rejected {
-                return Err(ApiError::Unauthorized);
-            }
-            Ok(tokens.access_token.clone())
+            self.sign_in_again(&mut refused).await
         })
+    }
+
+    fn update(&self, used: &Cookies, new: Cookies) {
+        let mut current = self.current();
+        // A late answer must not replace a newer session.
+        if current.as_ref() == Some(used) {
+            *current = Some(new);
+        }
     }
 }
 
-async fn load(
-    store: &Arc<dyn SecretStore>,
-    account: String,
-) -> Result<Option<Secrets>, StoreError> {
-    let store = store.clone();
+async fn load(store: Arc<dyn SecretStore>, account: String) -> Result<Option<Secrets>, StoreError> {
     blocking(move || store.load(&account)).await
 }
 

@@ -48,10 +48,8 @@ pub enum Screen {
 pub enum Connection {
     SignedOut,
     Restoring,
-    /// Waiting for the browser; the address is known once the instance answered.
-    Connecting {
-        url: Option<String>,
-    },
+    /// Signing in with what the user entered.
+    Connecting,
     Online(Box<Account>),
     Offline(String),
 }
@@ -80,6 +78,10 @@ pub struct App {
     pub queue: Queue,
     pub scan: Scan,
     pub memory: Memory,
+    /// Open while the password is needed again.
+    pub password_prompt: Option<onboarding::Form>,
+    /// Files to send once signed in again.
+    waiting_uploads: Vec<u64>,
     pub toasts: Toasts,
     /// The user tried to close the window while uploading.
     pub confirm_close: bool,
@@ -103,13 +105,15 @@ impl App {
             options.tile_cache.clone(),
             options.online,
         );
-        let configured = config.instance_url.is_some() && config.client_id.is_some();
+        let configured = config.instance_url.is_some() && config.email.is_some();
         let mut app = Self {
             screen: Screen::Main,
             connection: Connection::Restoring,
             queue: Queue::default(),
             scan: Scan::Idle,
             memory: Memory::default(),
+            password_prompt: None,
+            waiting_uploads: Vec::new(),
             toasts: Toasts::default(),
             confirm_close: false,
             close_confirmed: false,
@@ -125,7 +129,7 @@ impl App {
             app.worker.send(Command::Restore(app.config.clone()));
         } else {
             app.connection = Connection::SignedOut;
-            app.screen = Screen::Onboarding(app.onboarding_form(false));
+            app.screen = Screen::Onboarding(app.onboarding_form());
         }
         if let Some(problem) = &app.options.config_problem {
             app.toasts.push(Kind::Error, problem.clone());
@@ -151,12 +155,12 @@ impl App {
             .unwrap_or_default()
     }
 
-    fn onboarding_form(&self, secret_saved: bool) -> onboarding::Form {
+    fn onboarding_form(&self) -> onboarding::Form {
         onboarding::Form {
             instance: self.config.instance_url.clone().unwrap_or_default(),
-            client_id: self.config.client_id.clone().unwrap_or_default(),
-            client_secret: String::new(),
-            secret_saved,
+            email: self.config.email.clone().unwrap_or_default(),
+            password: String::new(),
+            remember: self.config.remember_password,
             allow_token_file: self.config.allow_token_file,
             error: None,
             offer_token_file: false,
@@ -212,6 +216,16 @@ impl App {
                 self.worker.send(Command::CancelConnect);
                 self.connection = Connection::SignedOut;
             }
+            Action::CancelSignIn => {
+                self.worker.send(Command::CancelConnect);
+                self.password_prompt = None;
+                self.waiting_uploads.clear();
+                self.connection = Connection::Offline("Not signed in".into());
+            }
+            Action::ForgetPassword => {
+                self.worker
+                    .send(Command::ForgetPassword(self.config.clone()));
+            }
             Action::Retry => {
                 self.connection = Connection::Restoring;
                 self.screen = Screen::Main;
@@ -220,7 +234,11 @@ impl App {
             Action::Disconnect => {
                 self.worker.send(Command::Disconnect(self.config.clone()));
                 self.connection = Connection::SignedOut;
-                self.screen = Screen::Onboarding(self.onboarding_form(false));
+                self.password_prompt = None;
+                self.waiting_uploads.clear();
+                self.screen = Screen::Onboarding(self.onboarding_form());
+                self.config.email = None;
+                self.save_config();
             }
             Action::ConfirmClose => {
                 self.close_confirmed = true;
@@ -258,6 +276,32 @@ impl App {
         self.worker.send(Command::Upload(Box::new(request)));
         self.queue.advance();
         self.scroll_to_selection = true;
+    }
+
+    /// Sends a file again that was refused because the session had ended.
+    fn resume_upload(&mut self, key: u64) {
+        let Some(account) = self.connection.account() else {
+            return;
+        };
+        let Some(item) = self.queue.item_mut(key) else {
+            return;
+        };
+        // The user may have skipped it meanwhile.
+        if item.status != Status::Pending || item.blocker(true).is_some() {
+            return;
+        }
+        let Some(sport) = item.draft.sport_id.and_then(|id| account.catalog.sport(id)) else {
+            return;
+        };
+        item.status = Status::Uploading;
+        let request = UploadRequest {
+            key,
+            entry: item.entry.clone(),
+            choices: item.draft.choices(sport.id),
+            sport_label: sport.label.clone(),
+            config: self.config.clone(),
+        };
+        self.worker.send(Command::Upload(Box::new(request)));
     }
 
     fn skip(&mut self) {
@@ -310,13 +354,18 @@ impl App {
     }
 
     fn connect(&mut self) {
-        let Screen::Onboarding(form) = &mut self.screen else {
-            return;
+        let form = match (&mut self.password_prompt, &mut self.screen) {
+            (Some(form), _) | (None, Screen::Onboarding(form)) => form,
+            _ => return,
         };
+        if !form.is_complete() {
+            return;
+        }
         form.error = None;
-        let request = form.request(self.config.redirect_port);
+        let request = form.request();
         self.config.allow_token_file = form.allow_token_file;
-        self.connection = Connection::Connecting { url: None };
+        self.config.remember_password = form.remember;
+        self.connection = Connection::Connecting;
         self.worker.send(Command::Connect(request));
     }
 
@@ -328,7 +377,11 @@ impl App {
             self.toasts.push(Kind::Error, problem);
             return;
         }
-        let edited = edited.clone();
+        let mut edited = edited.clone();
+        // The account may have changed since the copy was made.
+        edited.instance_url.clone_from(&self.config.instance_url);
+        edited.email.clone_from(&self.config.email);
+        edited.remember_password = self.config.remember_password;
         self.screen = Screen::Main;
         let old = std::mem::replace(&mut self.config, edited);
         apply_theme(ctx, self.config.theme);
@@ -366,7 +419,7 @@ impl App {
     }
 
     fn shortcuts(&self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        if self.confirm_close {
+        if self.confirm_close || self.password_prompt.is_some() {
             return;
         }
         let typing = ctx.egui_wants_keyboard_input();
@@ -446,7 +499,7 @@ impl App {
                     .color(p.muted),
                 );
             }
-            Connection::Restoring | Connection::Connecting { .. } => {
+            Connection::Restoring | Connection::Connecting => {
                 ui.label(RichText::new("Connecting…").color(p.muted));
                 ui.add(egui::Spinner::new().size(16.0));
             }
@@ -619,7 +672,7 @@ impl eframe::App for App {
             self.started = true;
             ctx.request_repaint();
         }
-        self.receive(ctx);
+        self.receive();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -632,11 +685,7 @@ impl eframe::App for App {
         match &mut self.screen {
             Screen::Main => self.main_screen(ui, &mut actions),
             Screen::Onboarding(form) => {
-                let waiting = match &self.connection {
-                    Connection::Connecting { url } => Some(url.as_deref()),
-                    _ => None,
-                };
-                let port = self.config.redirect_port;
+                let signing_in = matches!(self.connection, Connection::Connecting);
                 egui::CentralPanel::default()
                     .frame(
                         egui::Frame::new()
@@ -644,12 +693,23 @@ impl eframe::App for App {
                             .inner_margin(egui::Margin::same(16)),
                     )
                     .show(ui, |ui| {
-                        onboarding::show(ui, form, waiting, port, &mut actions);
+                        onboarding::show(ui, form, signing_in, &mut actions);
                     });
             }
-            Screen::Settings(edited) => settings::show(ui, edited, account, &mut actions),
+            Screen::Settings(edited) => {
+                let password_saved = account.map_or_else(
+                    || edited.email.is_some() && self.config.remember_password,
+                    |a| a.password_saved,
+                );
+                settings::show(ui, edited, account, password_saved, &mut actions);
+            }
         }
         let ctx = ui.ctx().clone();
+        if let Some(form) = &mut self.password_prompt {
+            let signing_in = matches!(self.connection, Connection::Connecting);
+            let waiting = self.waiting_uploads.len();
+            onboarding::prompt(&ctx, form, signing_in, waiting, &mut actions);
+        }
         self.guard_close(&ctx, &mut actions);
         self.toasts.show(ui);
 

@@ -12,14 +12,13 @@ use ftu_core::{
 
 use crate::model::Catalog;
 
-/// What the user entered to connect.
+/// What the user entered to sign in.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ConnectRequest {
     pub instance: String,
-    pub client_id: String,
-    /// Empty to use the secret stored earlier for this app.
-    pub client_secret: String,
-    pub redirect_port: u16,
+    pub email: String,
+    pub password: String,
+    pub remember: bool,
     pub allow_token_file: bool,
 }
 
@@ -27,7 +26,7 @@ impl fmt::Debug for ConnectRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectRequest")
             .field("instance", &self.instance)
-            .field("client_id", &self.client_id)
+            .field("remember", &self.remember)
             .finish_non_exhaustive()
     }
 }
@@ -65,6 +64,8 @@ pub enum Command {
     Connect(ConnectRequest),
     CancelConnect,
     Disconnect(Config),
+    /// Delete the stored password but stay signed in.
+    ForgetPassword(Config),
     SaveConfig(Config),
     /// Read the source folder. Results carry the generation, so outdated ones can be ignored.
     Scan {
@@ -94,7 +95,9 @@ pub struct Account {
     pub instance_url: String,
     /// Short form for display.
     pub instance: String,
-    pub client_id: String,
+    pub email: String,
+    /// The password is stored, so signing in needs no further input.
+    pub password_saved: bool,
     pub username: String,
     pub timezone: Option<String>,
     pub imperial_units: bool,
@@ -130,7 +133,7 @@ pub struct Uploaded {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
     pub message: String,
-    /// The connection has to be authorized again.
+    /// The user has to sign in again.
     pub expired: bool,
 }
 
@@ -138,18 +141,15 @@ pub struct Failure {
 pub enum Event {
     /// There is no stored connection.
     SignedOut,
-    /// The browser has to be opened at this address.
-    Authorize {
-        url: String,
-    },
     Online(Box<Account>),
     /// A stored connection exists but cannot be used right now.
     Offline {
         message: String,
     },
-    /// The stored connection is no longer accepted.
+    /// The password is needed to go on.
     Expired {
-        message: String,
+        /// Why, if it is not simply because it was not stored.
+        message: Option<String>,
     },
     ConnectFailed {
         message: String,
@@ -159,6 +159,7 @@ pub enum Event {
     Disconnected {
         warning: Option<String>,
     },
+    PasswordForgotten,
     ScanProgress {
         generation: u64,
         done: usize,

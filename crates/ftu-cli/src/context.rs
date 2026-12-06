@@ -7,7 +7,10 @@ use ftu_core::{
     api::{ApiClient, http_client},
     auth::{SecretStore, Session, open_store},
     config::{AppDirs, Config},
+    instance::InstanceUrl,
 };
+
+use crate::password;
 
 pub struct Context {
     pub dirs: AppDirs,
@@ -26,21 +29,36 @@ impl Context {
     }
 
     pub fn store(&self) -> Result<Arc<dyn SecretStore>> {
-        open_store(&self.dirs.token_file(), self.config.allow_token_file)
-            .context("cannot open the credential store (see `ftu login --insecure-token-file`)")
+        open_store(&self.dirs.secrets_file(), self.config.allow_token_file)
+            .context("cannot open the credential store (see `ftu login --insecure-password-file`)")
     }
 
-    pub async fn session(&self) -> Result<Option<Arc<Session>>> {
-        if self.config.instance_url.is_none() || self.config.client_id.is_none() {
+    /// The account named in the configuration.
+    pub fn account(&self) -> Result<Option<(InstanceUrl, String)>> {
+        let (Some(url), Some(email)) = (&self.config.instance_url, &self.config.email) else {
             return Ok(None);
+        };
+        Ok(Some((InstanceUrl::parse(url)?, email.clone())))
+    }
+
+    /// Uses the remembered password, or asks for it.
+    pub async fn session(&self) -> Result<Arc<Session>> {
+        let Some((instance, email)) = self.account()? else {
+            bail!("not connected, run `ftu login` first");
+        };
+        let http = http_client()?;
+        if self.config.remember_password
+            && let Some(session) =
+                Session::restore(http.clone(), instance.clone(), email.clone(), self.store()?)
+                    .await?
+        {
+            return Ok(session);
         }
-        Ok(Session::restore_configured(http_client()?, &self.config, self.store()?).await?)
+        let password = password::read(&email, false)?;
+        Ok(Session::sign_in(http, instance, email, password, None).await?)
     }
 
     pub async fn client(&self) -> Result<ApiClient> {
-        match self.session().await? {
-            Some(session) => Ok(session.client()),
-            None => bail!("not connected, run `ftu login` first"),
-        }
+        Ok(self.session().await?.client())
     }
 }

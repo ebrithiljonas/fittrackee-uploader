@@ -34,13 +34,6 @@ enum TestenvAction {
     },
     /// Delete all workouts of the test user.
     Reset,
-    /// Answer the OAuth consent screen for an authorization URL, as the test user.
-    Approve {
-        url: String,
-        /// Only print the redirect URL instead of calling it.
-        #[arg(long)]
-        print_only: bool,
-    },
 }
 
 fn main() -> Result<()> {
@@ -57,26 +50,14 @@ fn main() -> Result<()> {
         }
         Task::Testenv { action } => match action {
             TestenvAction::Up => {
-                let credentials = testenv::up()?;
-                println!("\nFitTrackee test instance: {}", credentials.base_url);
+                testenv::up()?;
+                println!("\nFitTrackee test instance: {}", testenv::base_url());
                 println!("  user          {} / {}", testenv::EMAIL, testenv::PASSWORD);
-                println!("  client id     {}", credentials.client_id);
-                println!("  client secret {}", credentials.client_secret);
-                println!("  redirect URI  {}", testenv::redirect_uri());
             }
             TestenvAction::Down { volumes } => testenv::down(volumes)?,
             TestenvAction::Reset => {
                 let removed = testenv::Session::login()?.delete_all_workouts()?;
                 println!("deleted {removed} workouts");
-            }
-            TestenvAction::Approve { url, print_only } => {
-                let redirect = testenv::Session::login()?.approve(&url)?;
-                if print_only {
-                    println!("{redirect}");
-                } else {
-                    reqwest::blocking::get(&redirect)?.error_for_status()?;
-                    println!("authorization delivered");
-                }
             }
         },
     }

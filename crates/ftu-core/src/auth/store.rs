@@ -1,4 +1,4 @@
-//! Where the client secret and tokens live: the system keyring, or, only if the user opts in, a
+//! Where a remembered password lives: the system keyring, or, only if the user opts in, a
 //! file readable by the user alone.
 
 use std::{
@@ -16,7 +16,7 @@ use crate::config::write_atomically;
 pub enum StoreError {
     #[error(
         "no system keyring is available ({0}). Start a Secret Service provider such as GNOME \
-         Keyring or KWallet, or allow storing the tokens in a private file"
+         Keyring or KWallet, or allow storing the password in a private file"
     )]
     NoKeyring(String),
     #[error("the system keyring failed: {0}")]
@@ -27,34 +27,15 @@ pub enum StoreError {
     Corrupt(String),
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TokenSet {
-    pub access_token: String,
-    pub refresh_token: Option<String>,
-    /// Unix time at which the access token expires.
-    pub expires_at: i64,
-}
-
-impl fmt::Debug for TokenSet {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TokenSet")
-            .field("expires_at", &self.expires_at)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Everything secret belonging to one connection.
+/// Everything secret belonging to one account.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Secrets {
-    pub client_secret: String,
-    pub tokens: TokenSet,
+    pub password: String,
 }
 
 impl fmt::Debug for Secrets {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Secrets")
-            .field("tokens", &self.tokens)
-            .finish_non_exhaustive()
+        f.write_str("Secrets(..)")
     }
 }
 
@@ -75,13 +56,16 @@ fn decode(bytes: &[u8]) -> Result<Secrets, StoreError> {
     serde_json::from_slice(bytes).map_err(|e| StoreError::Corrupt(e.to_string()))
 }
 
-/// Opens the system keyring, falling back to `token_file` only if `allow_file` is set.
-pub fn open_store(token_file: &Path, allow_file: bool) -> Result<Arc<dyn SecretStore>, StoreError> {
+/// Opens the system keyring, falling back to `secrets_file` only if `allow_file` is set.
+pub fn open_store(
+    secrets_file: &Path,
+    allow_file: bool,
+) -> Result<Arc<dyn SecretStore>, StoreError> {
     match KeyringStore::open() {
         Ok(store) => Ok(Arc::new(store)),
         Err(error) if allow_file => {
-            tracing::warn!(%error, "keyring unavailable, using the token file");
-            Ok(Arc::new(FileStore::new(token_file.to_owned())))
+            tracing::warn!(%error, "keyring unavailable, using the password file");
+            Ok(Arc::new(FileStore::new(secrets_file.to_owned())))
         }
         Err(error) => Err(error),
     }
@@ -175,7 +159,13 @@ impl FileStore {
     fn read(&self) -> Result<HashMap<String, Secrets>, StoreError> {
         match fs::read(&self.path) {
             Ok(bytes) => {
-                serde_json::from_slice(&bytes).map_err(|e| StoreError::Corrupt(e.to_string()))
+                let all: HashMap<String, serde_json::Value> = serde_json::from_slice(&bytes)
+                    .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+                // Entries this version cannot use, such as old tokens, go with the next write.
+                Ok(all
+                    .into_iter()
+                    .filter_map(|(key, value)| Some((key, serde_json::from_value(value).ok()?)))
+                    .collect())
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(HashMap::new()),
             Err(e) => Err(self.io(e)),
@@ -255,12 +245,7 @@ mod tests {
 
     fn secrets() -> Secrets {
         Secrets {
-            client_secret: "very-secret".into(),
-            tokens: TokenSet {
-                access_token: "access-secret".into(),
-                refresh_token: Some("refresh-secret".into()),
-                expires_at: 42,
-            },
+            password: "very-secret".into(),
         }
     }
 
@@ -284,6 +269,17 @@ mod tests {
             !text.contains("secret-") && !text.contains("-secret"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn entries_of_other_versions_do_not_break_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        fs::write(&path, r#"{"id@x":{"client_secret":"old"}}"#).unwrap();
+        let store = FileStore::new(path.clone());
+        store.save("a", &secrets()).unwrap();
+        assert_eq!(store.load("a").unwrap(), Some(secrets()));
+        assert!(!fs::read_to_string(path).unwrap().contains("client_secret"));
     }
 
     /// Writes to the real keyring of whoever runs it.

@@ -1,6 +1,9 @@
-//! Obtaining, resuming and ending the connection to an instance.
+//! Signing in to an instance, staying signed in and signing out.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use ftu_core::{
     api::{
@@ -8,7 +11,7 @@ use ftu_core::{
         models::{Profile, ServerConfig},
         server_config,
     },
-    auth::{self, App, AuthError, Authorization, SecretStore, Session, StoreError, open_store},
+    auth::{self, AuthError, SecretStore, Session, StoreError, open_store},
     config::Config,
     instance::InstanceUrl,
 };
@@ -19,7 +22,8 @@ use crate::{
     protocol::{Account, ConnectRequest, Event},
 };
 
-const CONSENT_TIMEOUT: Duration = Duration::from_secs(300);
+/// FitTrackee ends a session after 15 minutes without a request.
+const KEEP_ALIVE: Duration = Duration::from_secs(5 * 60);
 
 /// What uploads need.
 #[derive(Debug, Clone)]
@@ -60,22 +64,20 @@ impl From<ApiError> for Failure {
 }
 
 async fn store(shared: &Shared, allow_file: bool) -> Result<Arc<dyn SecretStore>, Failure> {
-    let token_file = shared.dirs.token_file();
-    tokio::task::spawn_blocking(move || open_store(&token_file, allow_file))
+    let secrets_file = shared.dirs.secrets_file();
+    tokio::task::spawn_blocking(move || open_store(&secrets_file, allow_file))
         .await
         .map_err(|e| Failure::Other(e.to_string()))?
         .map_err(Failure::from)
 }
 
-async fn restore_session(
-    shared: &Shared,
-    config: &Config,
-) -> Result<Option<Arc<Session>>, Failure> {
-    if config.instance_url.is_none() || config.client_id.is_none() {
+/// The account named in the configuration.
+fn configured(config: &Config) -> Result<Option<(InstanceUrl, String)>, Failure> {
+    let (Some(url), Some(email)) = (&config.instance_url, &config.email) else {
         return Ok(None);
-    }
-    let store = store(shared, config.allow_token_file).await?;
-    Ok(Session::restore_configured(http_client()?, config, store).await?)
+    };
+    let instance = InstanceUrl::parse(url).map_err(|e| Failure::Other(e.to_string()))?;
+    Ok(Some((instance, email.clone())))
 }
 
 /// Fetches everything the interface shows and makes the session available to uploads.
@@ -88,11 +90,12 @@ async fn go_online(shared: &Shared, session: Arc<Session>) -> Result<(), Failure
     let profile = client.profile().await?;
     let sports = client.sports().await?;
     let equipment = client.equipment().await?;
-    let app = session.app();
+    let instance = session.instance();
     let account = Account {
-        instance_url: app.instance.to_string(),
-        instance: app.instance.display_name(),
-        client_id: app.client_id.clone(),
+        instance_url: instance.to_string(),
+        instance: instance.display_name(),
+        email: session.email().to_owned(),
+        password_saved: session.remembers_password(),
         username: profile.username.clone(),
         timezone: profile.timezone.clone(),
         imperial_units: profile.imperial_units,
@@ -109,10 +112,20 @@ async fn go_online(shared: &Shared, session: Arc<Session>) -> Result<(), Failure
 
 pub async fn restore(shared: Arc<Shared>, config: Config) {
     let result = async {
-        match restore_session(&shared, &config).await? {
+        let Some((instance, email)) = configured(&config)? else {
+            shared.outbox.send(Event::SignedOut);
+            return Ok(());
+        };
+        let session = if config.remember_password {
+            let store = store(&shared, config.allow_token_file).await?;
+            Session::restore(http_client()?, instance, email, store).await?
+        } else {
+            None
+        };
+        match session {
             Some(session) => go_online(&shared, session).await,
             None => {
-                shared.outbox.send(Event::SignedOut);
+                shared.outbox.send(Event::Expired { message: None });
                 Ok(())
             }
         }
@@ -124,7 +137,9 @@ pub async fn restore(shared: Arc<Shared>, config: Config) {
                 message,
                 keyring: true,
             },
-            Failure::Expired(message) => Event::Expired { message },
+            Failure::Expired(message) => Event::Expired {
+                message: Some(message),
+            },
             Failure::Other(message) => Event::Offline { message },
         });
     }
@@ -145,55 +160,109 @@ pub async fn connect(shared: Arc<Shared>, request: ConnectRequest) {
 async fn try_connect(shared: &Shared, request: ConnectRequest) -> Result<(), Failure> {
     let instance =
         InstanceUrl::parse(&request.instance).map_err(|e| Failure::Other(e.to_string()))?;
-    let client_id = request.client_id.trim().to_owned();
+    let email = request.email.trim().to_owned();
     let http = http_client()?;
-    // Check the address and the keyring before sending the user to the browser.
+    // Check the address and the keyring before sending the password anywhere.
     let server = server_config(&http, &instance).await?;
     if let Some(reason) = server.unsupported_reason() {
         return Err(Failure::Other(reason));
     }
-    let store = store(shared, request.allow_token_file).await?;
-    let mut client_secret = request.client_secret.trim().to_owned();
-    if client_secret.is_empty() {
-        let account = auth::account(&instance, &client_id);
-        let lookup = store.clone();
-        let stored = tokio::task::spawn_blocking(move || lookup.load(&account))
-            .await
-            .map_err(|e| Failure::Other(e.to_string()))??;
-        client_secret = stored
-            .map(|s| s.client_secret)
-            .ok_or_else(|| Failure::Other("Enter the client secret of the app.".into()))?;
-    }
-    let app = App {
-        instance,
-        client_id,
-        client_secret,
+    let remember = if request.remember {
+        Some(store(shared, request.allow_token_file).await?)
+    } else {
+        // An earlier password must not stay behind. Without a keyring there is none.
+        if let Ok(store) = store(shared, request.allow_token_file).await {
+            auth::forget_password(store, &instance, &email).await?;
+        }
+        None
     };
-    let authorization = Authorization::start(http, app, request.redirect_port).await?;
-    shared.outbox.send(Event::Authorize {
-        url: authorization.url().to_owned(),
-    });
-    let session = authorization.complete(store, CONSENT_TIMEOUT).await?;
+    let session = Session::sign_in(http, instance, email, request.password, remember).await?;
     go_online(shared, session).await
+}
+
+/// Keeps the session from ending while the application is open.
+pub async fn keep_alive(shared: Arc<Shared>) {
+    // The session already reported as ended.
+    let mut ended: Weak<Session> = Weak::new();
+    loop {
+        tokio::time::sleep(KEEP_ALIVE).await;
+        let current = || async {
+            let online = shared.online.read().await;
+            online.as_ref().map(|o| o.session.clone())
+        };
+        let Some(session) = current().await else {
+            continue;
+        };
+        if std::ptr::eq(ended.as_ptr(), Arc::as_ptr(&session)) {
+            continue;
+        }
+        // Other errors, such as no network, may pass by themselves.
+        if let Err(error @ ApiError::Unauthorized) = session.client().profile().await
+            && current().await.is_some_and(|s| Arc::ptr_eq(&s, &session))
+        {
+            ended = Arc::downgrade(&session);
+            shared.outbox.send(Event::Expired {
+                message: Some(error.to_string()),
+            });
+        }
+    }
+}
+
+async fn delete_stored_password(shared: &Shared, config: &Config) -> Result<(), Failure> {
+    if let Some((instance, email)) = configured(config)?
+        && config.remember_password
+    {
+        let store = store(shared, config.allow_token_file).await?;
+        auth::forget_password(store, &instance, &email).await?;
+    }
+    Ok(())
+}
+
+fn message(failure: Failure) -> String {
+    match failure {
+        Failure::Keyring(message) | Failure::Expired(message) | Failure::Other(message) => message,
+    }
+}
+
+pub async fn forget_password(shared: Arc<Shared>, config: Config) {
+    let session = shared
+        .online
+        .read()
+        .await
+        .as_ref()
+        .map(|o| o.session.clone());
+    let result = match session {
+        Some(session) => session.forget_password().await.map_err(Failure::from),
+        None => delete_stored_password(&shared, &config).await,
+    };
+    shared.outbox.send(match result {
+        Ok(()) => Event::PasswordForgotten,
+        Err(failure) => Event::Problem(format!(
+            "The stored password could not be removed: {}",
+            message(failure)
+        )),
+    });
 }
 
 pub async fn disconnect(shared: Arc<Shared>, config: Config) {
     let online = shared.online.write().await.take();
-    let session = match online {
-        Some(online) => Ok(Some(online.session)),
-        // Offline or expired: the stored secrets still have to go.
-        None => restore_session(&shared, &config).await,
-    };
-    let warning = match session {
-        Ok(Some(session)) => session.disconnect().await.err().map(|error| {
-            format!("Signed out here, but the server could not revoke the token: {error}")
-        }),
-        Ok(None) => None,
-        Err(Failure::Keyring(message) | Failure::Expired(message) | Failure::Other(message)) => {
-            Some(format!(
-                "The stored credentials could not be removed: {message}"
-            ))
-        }
+    let warning = match online {
+        Some(online) => online
+            .session
+            .sign_out()
+            .await
+            .err()
+            .map(|error| format!("Disconnected, but not cleanly: {error}")),
+        // Offline or signed out: a stored password still has to go.
+        None => delete_stored_password(&shared, &config)
+            .await
+            .err()
+            .map(|failure| {
+                format!(
+                    "The stored password could not be removed: {}",
+                    message(failure)
+                )
+            }),
     };
     shared.outbox.send(Event::Disconnected { warning });
 }

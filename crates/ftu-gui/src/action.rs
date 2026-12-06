@@ -21,6 +21,9 @@ pub enum Action {
     Browse(FolderTarget),
     Connect,
     CancelConnect,
+    /// Close the password dialog without signing in.
+    CancelSignIn,
+    ForgetPassword,
     /// Try the stored connection again.
     Retry,
     Disconnect,

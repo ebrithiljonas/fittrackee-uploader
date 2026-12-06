@@ -5,20 +5,17 @@ with the Compose plugin. It only listens on `127.0.0.1:5055` (override with `FTU
 uses fixed dummy secrets and must never be exposed or used for real data.
 
 ```sh
-cargo xtask testenv up               # start, then create the user, OAuth app and equipment
-cargo xtask testenv approve '<url>'  # answer the OAuth consent screen for an authorization URL
+cargo xtask testenv up               # start, then create the user and equipment
 cargo xtask testenv reset            # delete the test user's workouts
 cargo xtask testenv down [--volumes] # stop, optionally deleting all data
 ```
 
 Web UI login: `uploader@example.test` / `uploader-test-password`.
 
-The OAuth client id and secret are written to `.state/credentials.json` (not committed).
-
 ## Live integration tests
 
 They are ignored by default and delete the workouts of the test user. With the instance running
-(one command at a time, they share the redirect port):
+(one command at a time, they share the test user):
 
 ```sh
 cargo test -p ftu-core --test live -- --ignored --test-threads=1

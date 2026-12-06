@@ -2,7 +2,7 @@
 
 use std::{fmt, str::FromStr};
 
-use url::{Host, Url};
+use url::Url;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InstanceUrlError {
@@ -77,19 +77,6 @@ impl InstanceUrl {
             .map_or(self.0.as_str(), |(_, rest)| rest);
         without_scheme.trim_end_matches('/').to_owned()
     }
-
-    /// True when credentials would cross a network unencrypted.
-    pub fn is_insecure(&self) -> bool {
-        if self.0.scheme() == "https" {
-            return false;
-        }
-        match self.0.host() {
-            Some(Host::Domain(name)) => name != "localhost",
-            Some(Host::Ipv4(ip)) => !ip.is_loopback(),
-            Some(Host::Ipv6(ip)) => !ip.is_loopback(),
-            None => true,
-        }
-    }
 }
 
 impl fmt::Display for InstanceUrl {
@@ -124,22 +111,6 @@ mod tests {
             url.join("/api/sports").as_str(),
             "https://example.org/fit/api/sports"
         );
-    }
-
-    #[test]
-    fn flags_plain_http_except_on_loopback() {
-        assert!(InstanceUrl::parse("http://fit.lan").unwrap().is_insecure());
-        assert!(
-            !InstanceUrl::parse("http://127.0.0.1:5055")
-                .unwrap()
-                .is_insecure()
-        );
-        assert!(
-            !InstanceUrl::parse("http://localhost")
-                .unwrap()
-                .is_insecure()
-        );
-        assert!(!InstanceUrl::parse("fit.lan").unwrap().is_insecure());
     }
 
     #[test]

@@ -1,16 +1,12 @@
 //! Controls the throwaway FitTrackee instance in `testing/fittrackee`.
 //!
-//! The instance is seeded with one user, one OAuth app and some equipment. The OAuth consent
-//! screen can be answered programmatically, so the whole authorization flow is testable without
-//! a browser.
+//! The instance is seeded with one user and some equipment.
 
-use std::{collections::HashMap, fs, path::PathBuf, process::Command};
+use std::{collections::HashMap, path::PathBuf, process::Command};
 
 use anyhow::{Context, Result, bail};
-use reqwest::blocking::{Client, RequestBuilder, multipart::Form};
-use serde::{Deserialize, Serialize};
+use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::{Value, json};
-use url::Url;
 
 use crate::workspace_root;
 
@@ -19,8 +15,6 @@ pub const EMAIL: &str = "uploader@example.test";
 pub const PASSWORD: &str = "uploader-test-password";
 /// Deliberately far from UTC, so that time zone mistakes show up in tests.
 pub const TIMEZONE: &str = "America/New_York";
-pub const REDIRECT_PORT: u16 = 8765;
-pub const SCOPES: &str = "profile:read workouts:read workouts:write equipments:read";
 
 const DEFAULT_PORT: u16 = 5055;
 
@@ -32,24 +26,8 @@ pub fn base_url() -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-pub fn redirect_uri() -> String {
-    format!("http://127.0.0.1:{REDIRECT_PORT}/callback")
-}
-
-/// OAuth app registered on the test instance.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Credentials {
-    pub base_url: String,
-    pub client_id: String,
-    pub client_secret: String,
-}
-
 fn compose_dir() -> PathBuf {
     workspace_root().join("testing/fittrackee")
-}
-
-fn state_file() -> PathBuf {
-    compose_dir().join(".state/credentials.json")
 }
 
 fn compose(args: &[&str]) -> Result<()> {
@@ -65,33 +43,21 @@ fn compose(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-pub fn up() -> Result<Credentials> {
+pub fn up() -> Result<()> {
     compose(&["up", "-d", "--wait"])?;
     seed()
 }
 
 pub fn down(remove_data: bool) -> Result<()> {
     if remove_data {
-        compose(&["down", "--volumes"])?;
-        match fs::remove_file(state_file()) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        }
+        compose(&["down", "--volumes"])
     } else {
         compose(&["down"])
     }
 }
 
-/// Reads the credentials written by [`seed`].
-pub fn credentials() -> Result<Credentials> {
-    let path = state_file();
-    let text = fs::read_to_string(&path)
-        .with_context(|| format!("{} missing, run `cargo xtask testenv up`", path.display()))?;
-    Ok(serde_json::from_str(&text)?)
-}
-
-/// Creates the test user, OAuth app and equipment. Safe to run repeatedly.
-pub fn seed() -> Result<Credentials> {
+/// Creates the test user and equipment. Safe to run repeatedly.
+pub fn seed() -> Result<()> {
     let session = match Session::login() {
         Ok(session) => session,
         Err(_) => {
@@ -115,23 +81,7 @@ pub fn seed() -> Result<Credentials> {
     };
 
     session.seed_equipment()?;
-    allow_large_archives()?;
-    let session = Session::login()?;
-
-    if let Ok(existing) = credentials()
-        && existing.base_url == base_url()
-        && session.has_app(&existing.client_id)?
-    {
-        return Ok(existing);
-    }
-
-    let credentials = session.create_app()?;
-    let path = state_file();
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    fs::write(&path, serde_json::to_string_pretty(&credentials)?)?;
-    Ok(credentials)
+    allow_large_archives()
 }
 
 /// Archives with more than 10 files are processed by the task queue. The default configuration
@@ -163,7 +113,7 @@ fn allow_large_archives() -> Result<()> {
     Ok(())
 }
 
-/// A first-party (web UI) session. FitTrackee only lets those register and authorize apps.
+/// A web session of the test user, to prepare and inspect the instance.
 #[derive(Debug)]
 pub struct Session {
     http: Client,
@@ -237,37 +187,6 @@ impl Session {
         Ok(())
     }
 
-    fn has_app(&self, client_id: &str) -> Result<bool> {
-        let request = self
-            .http
-            .get(format!("{}/api/oauth/apps/{client_id}", base_url()));
-        Ok(self.authed(request).send()?.status().is_success())
-    }
-
-    fn create_app(&self) -> Result<Credentials> {
-        let body = self.post(
-            "oauth/apps",
-            &json!({
-                "client_name": "FitTrackee Uploader (tests)",
-                "client_uri": "https://github.com/ebrithiljonas/fittrackee-uploader",
-                "redirect_uris": [redirect_uri()],
-                "scope": SCOPES,
-            }),
-        )?;
-        let client = &body["data"]["client"];
-        let field = |name: &str| {
-            client[name]
-                .as_str()
-                .map(str::to_owned)
-                .with_context(|| format!("app response has no `{name}`"))
-        };
-        Ok(Credentials {
-            base_url: base_url(),
-            client_id: field("client_id")?,
-            client_secret: field("client_secret")?,
-        })
-    }
-
     fn seed_equipment(&self) -> Result<()> {
         // (label, equipment type id, sports it is the default for)
         const EQUIPMENT: [(&str, u32, &[u32]); 5] = [
@@ -297,25 +216,6 @@ impl Session {
             }
         }
         Ok(())
-    }
-
-    /// Answers the consent screen for `authorize_url` and returns the URL FitTrackee would
-    /// redirect the browser to.
-    pub fn approve(&self, authorize_url: &str) -> Result<String> {
-        let url = Url::parse(authorize_url)?;
-        let mut form = Form::new().text("confirm", "true");
-        for (key, value) in url.query_pairs() {
-            form = form.text(key.into_owned(), value.into_owned());
-        }
-        let body = self.send(
-            self.http
-                .post(format!("{}/api/oauth/authorize", base_url()))
-                .multipart(form),
-        )?;
-        body["redirect_url"]
-            .as_str()
-            .map(str::to_owned)
-            .context("authorize response has no redirect URL")
     }
 
     /// Removes every workout of the test user, so uploads can be repeated from a clean slate.

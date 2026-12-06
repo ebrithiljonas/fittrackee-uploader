@@ -90,6 +90,10 @@ impl Test {
     }
 }
 
+fn sign_in_label() -> String {
+    format!("{}  Sign in", icon::SIGN_IN)
+}
+
 fn upload_label() -> String {
     format!("{}  Upload", icon::UPLOAD_SIMPLE)
 }
@@ -173,7 +177,7 @@ fn an_incomplete_upload_stays_visible_until_accepted() {
 }
 
 #[test]
-fn a_failed_upload_can_be_retried_and_an_expired_one_asks_to_reconnect() {
+fn a_failed_upload_can_be_retried() {
     let mut test = ready();
     test.press(Key::Enter);
     let key = test.app().queue.items[0].key;
@@ -185,36 +189,120 @@ fn a_failed_upload_can_be_retried_and_an_expired_one_asks_to_reconnect() {
         }),
     });
     assert_eq!(test.status(0), Status::Failed("invalid file".into()));
+    assert!(test.app().password_prompt.is_none());
+}
+
+fn expired(key: u64) -> Event {
+    Event::UploadFinished {
+        key,
+        result: Err(Failure {
+            message: "signed out".into(),
+            expired: true,
+        }),
+    }
+}
+
+/// Two uploads under way when the session ends.
+fn interrupted() -> (Test, [u64; 2]) {
+    let mut test = ready();
+    test.press(Key::Enter);
+    test.press(Key::Enter);
+    test.commands();
+    let keys = [0, 1].map(|i| test.app().queue.items[i].key);
+    test.report(expired(keys[0]));
+    (test, keys)
+}
+
+fn type_password(test: &mut Test, password: &str) {
+    let form = test.harness.state_mut().password_prompt.as_mut();
+    form.expect("no password dialog").password = password.into();
+    test.run();
+}
+
+#[test]
+fn an_ended_session_asks_for_the_password_and_resumes_the_uploads() {
+    let (mut test, keys) = interrupted();
+    type_password(&mut test, "typed");
+    // The second upload failing the same way leaves what the user is typing alone.
+    test.report(expired(keys[1]));
+    let form = test.app().password_prompt.as_ref().unwrap();
+    assert_eq!(form.password, "typed");
+    assert_eq!(test.status(0), Status::Pending);
+    test.harness
+        .get_by_label("2 upload(s) continue once you are signed in.");
+
+    test.click(&sign_in_label());
+    let commands = test.commands();
+    let [Command::Connect(request)] = commands.as_slice() else {
+        panic!("{commands:?}")
+    };
+    assert_eq!(request.email, "alex@example.test");
+    assert_eq!(request.password, "typed");
+    assert!(request.remember);
+
+    test.report(Event::Online(Box::new(support::account())));
+    assert!(test.app().password_prompt.is_none());
+    assert_eq!(test.status(0), Status::Uploading);
+    let sent: Vec<u64> = test
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Upload(request) => Some(request.key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, keys);
+}
+
+#[test]
+fn uploads_are_not_resumed_for_another_account() {
+    let (mut test, _) = interrupted();
+    type_password(&mut test, "typed");
+    test.click(&sign_in_label());
+    test.commands();
+    let mut other = support::account();
+    other.email = "someone@example.test".into();
+    test.report(Event::Online(Box::new(other)));
+    assert_eq!(test.status(0), Status::Pending);
+    assert!(
+        !test
+            .commands()
+            .iter()
+            .any(|c| matches!(c, Command::Upload(_)))
+    );
+}
+
+#[test]
+fn the_password_dialog_can_be_put_off() {
+    let (mut test, _) = interrupted();
+    test.click("Not now");
+    assert!(test.app().password_prompt.is_none());
+    assert!(matches!(test.app().connection, Connection::Offline(_)));
+    assert_eq!(test.status(0), Status::Pending);
+}
+
+#[test]
+fn a_wrong_password_is_reported_in_the_dialog() {
+    let (mut test, _) = interrupted();
+    test.report(Event::ConnectFailed {
+        message: "email or password is wrong".into(),
+        keyring: false,
+    });
+    test.harness.get_by_label("email or password is wrong");
     assert!(matches!(test.app().screen, Screen::Main));
+}
 
-    test.report(Event::UploadFinished {
-        key,
-        result: Err(Failure {
-            message: "expired".into(),
-            expired: true,
-        }),
-    });
-    let Screen::Onboarding(form) = &test.app().screen else {
-        panic!("expected onboarding")
-    };
-    assert!(form.secret_saved && form.is_complete());
-
-    // A second upload failing the same way leaves what the user is typing alone.
-    let Screen::Onboarding(form) = &mut test.harness.state_mut().screen else {
-        unreachable!()
-    };
-    form.client_secret = "typed".into();
-    test.report(Event::UploadFinished {
-        key,
-        result: Err(Failure {
-            message: "expired".into(),
-            expired: true,
-        }),
-    });
-    let Screen::Onboarding(form) = &test.app().screen else {
-        panic!("expected onboarding")
-    };
-    assert_eq!(form.client_secret, "typed");
+#[test]
+fn the_saved_password_can_be_forgotten() {
+    let mut test = ready();
+    test.click("Settings (Ctrl+,)");
+    test.click(&format!("{}  Forget saved password", icon::KEY));
+    assert!(matches!(test.commands()[..], [Command::ForgetPassword(_)]));
+    test.report(Event::PasswordForgotten);
+    assert!(!test.app().config.remember_password);
+    // Saving the settings must not bring the old choice back.
+    test.click("Save");
+    assert!(!test.app().config.remember_password);
 }
 
 #[test]
@@ -336,34 +424,41 @@ fn disconnecting_leads_to_onboarding_and_back() {
     let mut test = ready();
     test.click("Settings (Ctrl+,)");
     test.click(&format!("{}  Disconnect", icon::SIGN_OUT));
-    assert!(matches!(test.commands()[..], [Command::Disconnect(_)]));
+    let commands = test.commands();
+    let [Command::Disconnect(old), Command::SaveConfig(new)] = commands.as_slice() else {
+        panic!("{commands:?}")
+    };
+    assert!(old.email.is_some() && new.email.is_none());
     test.report(Event::Disconnected { warning: None });
     test.harness.get_by_label_contains("Connect to FitTrackee");
 
-    // The secret was removed with the connection, so it has to be entered again.
+    // The password is gone, so it has to be entered again.
     let Screen::Onboarding(form) = &mut test.harness.state_mut().screen else {
         panic!("expected onboarding")
     };
-    assert!(!form.is_complete());
-    form.client_secret = "secret".into();
+    assert!(!form.is_complete() && form.remember);
+    form.password = "secret".into();
     test.run();
-    test.click(&format!(
-        "{}  Connect in the browser",
-        icon::PLUGS_CONNECTED
-    ));
-    assert!(matches!(test.commands()[..], [Command::Connect(_)]));
+    test.click("Remember password");
+    test.click(&sign_in_label());
+    let commands = test.commands();
+    let [Command::Connect(request)] = commands.as_slice() else {
+        panic!("{commands:?}")
+    };
+    assert!(!request.remember);
     test.click("Cancel");
     assert!(matches!(test.commands()[..], [Command::CancelConnect]));
 }
 
 #[test]
-fn a_missing_keyring_offers_the_token_file() {
-    let mut test = ready();
+fn a_missing_keyring_offers_the_private_file() {
+    let mut test = start(Options::default());
+    test.run();
     test.report(Event::ConnectFailed {
         message: "no system keyring".into(),
         keyring: true,
     });
-    test.click("Keep tokens in an unencrypted private file instead");
+    test.click("Keep the password in an unencrypted private file instead");
     let Screen::Onboarding(form) = &test.app().screen else {
         panic!("expected onboarding")
     };

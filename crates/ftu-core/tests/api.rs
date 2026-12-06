@@ -8,7 +8,7 @@ use std::sync::{
 
 use ftu_core::{
     api::{
-        ApiClient, ApiError, StaticToken, TokenFuture, TokenSource, http_client,
+        ApiClient, ApiError, Cookies, SessionFuture, SessionSource, StaticSession, http_client,
         models::{ManualWorkout, NewWorkout, TaskStatus, UploadOutcome},
     },
     instance::InstanceUrl,
@@ -19,13 +19,21 @@ use wiremock::{
     matchers::{body_json, body_string_contains, header, method, path},
 };
 
-fn client_with(server: &MockServer, tokens: Arc<dyn TokenSource>) -> ApiClient {
+fn client_with(server: &MockServer, session: Arc<dyn SessionSource>) -> ApiClient {
     let instance = InstanceUrl::parse(&server.uri()).unwrap();
-    ApiClient::new(http_client().unwrap(), instance, tokens)
+    ApiClient::new(http_client().unwrap(), instance, session)
+}
+
+fn cookies(name: &str) -> Cookies {
+    Cookies::new(name, "csrf")
+}
+
+fn cookie_header(name: &str) -> String {
+    format!("access_token_cookie={name}; csrf_access_token=csrf")
 }
 
 fn client(server: &MockServer) -> ApiClient {
-    client_with(server, Arc::new(StaticToken("good".into())))
+    client_with(server, Arc::new(StaticSession(cookies("good"))))
 }
 
 fn workout() -> serde_json::Value {
@@ -45,7 +53,7 @@ async fn reads_profile_sports_equipment_and_config() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/auth/profile"))
-        .and(header("authorization", "Bearer good"))
+        .and(header("cookie", cookie_header("good").as_str()))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "data": {"username": "sam", "timezone": "Europe/Paris", "extra": 1},
             "status": "success"
@@ -272,29 +280,31 @@ async fn refuses_to_follow_redirects() {
 }
 
 #[derive(Debug, Default)]
-struct RenewingToken(AtomicUsize);
+struct Renewing(AtomicUsize);
 
-impl TokenSource for RenewingToken {
-    fn access_token(&self) -> TokenFuture<'_> {
-        Box::pin(async { Ok("stale".into()) })
+impl SessionSource for Renewing {
+    fn cookies(&self) -> SessionFuture<'_> {
+        Box::pin(async { Ok(cookies("stale")) })
     }
 
-    fn renew<'a>(&'a self, rejected: &'a str) -> TokenFuture<'a> {
-        assert_eq!(rejected, "stale");
+    fn renew<'a>(&'a self, rejected: &'a Cookies) -> SessionFuture<'a> {
+        assert_eq!(rejected, &cookies("stale"));
         self.0.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok("fresh".into()) })
+        Box::pin(async { Ok(cookies("fresh")) })
     }
+
+    fn update(&self, _used: &Cookies, _new: Cookies) {}
 }
 
 #[tokio::test]
-async fn renews_the_token_once_and_repeats_the_request() {
+async fn signs_in_once_and_repeats_the_request() {
     let server = MockServer::start().await;
-    Mock::given(header("authorization", "Bearer stale"))
+    Mock::given(header("cookie", cookie_header("stale").as_str()))
         .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": "invalid_token"})))
         .expect(1)
         .mount(&server)
         .await;
-    Mock::given(header("authorization", "Bearer fresh"))
+    Mock::given(header("cookie", cookie_header("fresh").as_str()))
         .respond_with(
             ResponseTemplate::new(201)
                 .set_body_json(json!({"status": "created", "data": {"workouts": [workout()]}})),
@@ -303,16 +313,16 @@ async fn renews_the_token_once_and_repeats_the_request() {
         .mount(&server)
         .await;
 
-    let tokens = Arc::new(RenewingToken::default());
-    client_with(&server, tokens.clone())
+    let session = Arc::new(Renewing::default());
+    client_with(&server, session.clone())
         .upload_file("run.gpx", b"x".to_vec(), &NewWorkout::default())
         .await
         .unwrap();
-    assert_eq!(tokens.0.load(Ordering::SeqCst), 1);
+    assert_eq!(session.0.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
-async fn gives_up_when_the_token_cannot_be_renewed() {
+async fn gives_up_when_there_is_no_new_session() {
     let server = MockServer::start().await;
     mount(
         &server,

@@ -7,53 +7,42 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::{io::Write as _, path::PathBuf, sync::Arc, time::Duration};
+use std::{io::Write as _, path::PathBuf, sync::Arc};
 
 use ftu_core::{
     api::{ApiClient, ApiError, http_client},
-    auth::{App, Authorization, MemoryStore, SecretStore, Session},
+    auth::{MemoryStore, SecretStore, Session},
     instance::InstanceUrl,
     queue::Entry,
     upload::{self, Choices, Plan},
 };
 use xtask::testenv;
 
-struct Connection {
-    session: Arc<Session>,
-    store: Arc<MemoryStore>,
+fn instance() -> InstanceUrl {
+    InstanceUrl::parse(&testenv::base_url()).unwrap()
 }
 
-/// Runs the whole authorization code flow, with the test environment answering the consent
-/// screen in place of a browser.
-async fn connect() -> Connection {
-    let credentials = testenv::credentials().expect("run `cargo xtask testenv up` first");
-    let app = App {
-        instance: InstanceUrl::parse(&credentials.base_url).unwrap(),
-        client_id: credentials.client_id,
-        client_secret: credentials.client_secret,
-    };
-    let store = Arc::new(MemoryStore::default());
-    let authorization = Authorization::start(http_client().unwrap(), app, testenv::REDIRECT_PORT)
-        .await
-        .unwrap();
-    let url = authorization.url().to_owned();
-    let browser = tokio::task::spawn_blocking(move || {
-        let redirect = testenv::Session::login().unwrap().approve(&url).unwrap();
-        reqwest::blocking::get(redirect).unwrap();
-    });
-    let session = authorization
-        .complete(store.clone(), Duration::from_secs(30))
-        .await
-        .unwrap();
-    browser.await.unwrap();
-    Connection { session, store }
+async fn connect_remembering(store: Option<Arc<dyn SecretStore>>) -> Arc<Session> {
+    Session::sign_in(
+        http_client().unwrap(),
+        instance(),
+        testenv::EMAIL.into(),
+        testenv::PASSWORD.into(),
+        store,
+    )
+    .await
+    .expect("run `cargo xtask testenv up` first")
+}
+
+async fn connect() -> Arc<Session> {
+    connect_remembering(None).await
 }
 
 #[tokio::test]
 #[ignore = "needs the local test instance"]
 async fn connects_reads_and_disconnects() {
-    let connection = connect().await;
-    let client = connection.session.client();
+    let session = connect().await;
+    let client = session.client();
 
     assert!(client.server_config().await.unwrap().is_supported());
     let profile = client.profile().await.unwrap();
@@ -74,7 +63,7 @@ async fn connects_reads_and_disconnects() {
             .any(|e| e.is_misc())
     );
 
-    connection.session.disconnect().await.unwrap();
+    session.sign_out().await.unwrap();
     assert!(matches!(
         client.profile().await,
         Err(ApiError::Unauthorized)
@@ -83,32 +72,20 @@ async fn connects_reads_and_disconnects() {
 
 #[tokio::test]
 #[ignore = "needs the local test instance"]
-async fn renews_an_expired_token_repeatedly() {
-    let connection = connect().await;
-    let app = connection.session.app().clone();
-    let account = app.account();
-
-    // FitTrackee rotates the refresh token, so a second renewal proves the new one was kept.
-    let mut previous = connection.store.load(&account).unwrap().unwrap();
-    for _ in 0..2 {
-        let mut expired = previous.clone();
-        expired.tokens.expires_at = 0;
-        connection.store.save(&account, &expired).unwrap();
-        let session = Session::restore(
-            http_client().unwrap(),
-            app.instance.clone(),
-            app.client_id.clone(),
-            connection.store.clone(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        session.client().profile().await.unwrap();
-        let current = connection.store.load(&account).unwrap().unwrap();
-        assert_ne!(current.tokens.access_token, previous.tokens.access_token);
-        assert_ne!(current.tokens.refresh_token, previous.tokens.refresh_token);
-        previous = current;
-    }
+async fn signs_in_with_the_remembered_password() {
+    let store = Arc::new(MemoryStore::default());
+    connect_remembering(Some(store.clone())).await;
+    let session = Session::restore(
+        http_client().unwrap(),
+        instance(),
+        testenv::EMAIL.into(),
+        store,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    session.client().profile().await.unwrap();
+    session.sign_out().await.unwrap();
 }
 
 fn fixture(name: &str) -> Entry {
@@ -169,7 +146,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 #[ignore = "needs the local test instance"]
 async fn the_server_accepts_every_supported_file() {
     blocking(reset).await;
-    let client = connect().await.session.client();
+    let client = connect().await.client();
     for name in [
         "run.fit",
         "run.gpx",
@@ -189,7 +166,7 @@ async fn the_server_accepts_every_supported_file() {
 #[ignore = "needs the local test instance"]
 async fn keeps_text_equipment_and_the_time_of_manual_workouts() {
     blocking(reset).await;
-    let client = connect().await.session.client();
+    let client = connect().await.client();
 
     let entry = fixture("indoor_ride.fit");
     let title = r#"Sam's "indoor" ride \ ✓"#;
@@ -232,7 +209,7 @@ async fn keeps_text_equipment_and_the_time_of_manual_workouts() {
 #[ignore = "needs the local test instance"]
 async fn follows_a_background_archive_import() {
     blocking(reset).await;
-    let client = connect().await.session.client();
+    let client = connect().await.client();
     let run = std::fs::read_to_string(&fixture("run.gpx").path).unwrap();
 
     // More files than the server handles synchronously, one of them broken.

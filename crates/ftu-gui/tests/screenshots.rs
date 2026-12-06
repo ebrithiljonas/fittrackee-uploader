@@ -93,6 +93,15 @@ fn screenshots() {
     render(&directory, "6-onboarding-light", Theme::Light, wide, |h| {
         h.state_mut().screen = Screen::Onboarding(Form {
             instance: "fit.example.org".into(),
+            remember: true,
+            ..Form::default()
+        });
+    });
+    render(&directory, "8-password-dialog", Theme::Dark, wide, |h| {
+        h.state_mut().password_prompt = Some(Form {
+            instance: "fit.example.org".into(),
+            email: "alex@example.test".into(),
+            remember: true,
             ..Form::default()
         });
     });

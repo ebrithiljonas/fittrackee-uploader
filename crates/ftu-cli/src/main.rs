@@ -2,13 +2,14 @@ mod connect;
 mod context;
 mod files;
 mod listing;
+mod password;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use crate::context::Context;
 
-/// Upload workouts to FitTrackee 1.4 and newer.
+/// Upload workouts to FitTrackee 1.4.0b2 and newer.
 #[derive(Debug, Parser)]
 #[command(name = "ftu", version)]
 struct Cli {
@@ -18,9 +19,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Connect to an instance (OAuth 2.0).
+    /// Sign in to an instance.
     Login(connect::Login),
-    /// Revoke the token and forget the connection.
+    /// Forget the account and a stored password.
     Logout,
     /// Show the current connection.
     Status,

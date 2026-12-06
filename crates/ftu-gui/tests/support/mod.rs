@@ -20,7 +20,7 @@ use ftu_gui::{
 pub fn config() -> Config {
     Config {
         instance_url: Some("https://fit.example.org/".into()),
-        client_id: Some("client".into()),
+        email: Some("alex@example.test".into()),
         source_dir: Some("/media/watch/Activity".into()),
         ..Config::default()
     }
@@ -52,7 +52,8 @@ pub fn account() -> Account {
     Account {
         instance_url: "https://fit.example.org/".into(),
         instance: "fit.example.org".into(),
-        client_id: "client".into(),
+        email: "alex@example.test".into(),
+        password_saved: true,
         username: "alex".into(),
         timezone: Some("America/New_York".into()),
         imperial_units: false,

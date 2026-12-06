@@ -9,7 +9,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::{
-    ApiError,
+    ApiError, Cookies,
     models::{
         Equipment, FileErrors, ManualWorkout, NewWorkout, Profile, ServerConfig, Sport,
         UploadOutcome, UploadTask, Workout,
@@ -22,40 +22,41 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// The server parses files and renders a map before answering.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
-pub type TokenFuture<'a> = Pin<Box<dyn Future<Output = Result<String, ApiError>> + Send + 'a>>;
+pub type SessionFuture<'a> = Pin<Box<dyn Future<Output = Result<Cookies, ApiError>> + Send + 'a>>;
 
-/// Supplies access tokens to the client.
-pub trait TokenSource: Send + Sync + fmt::Debug {
-    fn access_token(&self) -> TokenFuture<'_>;
+/// Supplies the session the client authenticates with.
+pub trait SessionSource: Send + Sync + fmt::Debug {
+    /// The current session, signing in first if there is none.
+    fn cookies(&self) -> SessionFuture<'_>;
 
-    /// Called after the server refused `rejected`. Returns a different token or
+    /// Called after the server refused `rejected`. Returns a different session or
     /// [`ApiError::Unauthorized`].
-    fn renew<'a>(&'a self, rejected: &'a str) -> TokenFuture<'a>;
+    fn renew<'a>(&'a self, rejected: &'a Cookies) -> SessionFuture<'a>;
+
+    /// The server extended the session `used` for a request.
+    fn update(&self, used: &Cookies, new: Cookies);
 }
 
-/// A fixed token that cannot be renewed.
-pub struct StaticToken(pub String);
+/// A fixed session that cannot be renewed.
+#[derive(Debug)]
+pub struct StaticSession(pub Cookies);
 
-impl fmt::Debug for StaticToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("StaticToken(..)")
-    }
-}
-
-impl TokenSource for StaticToken {
-    fn access_token(&self) -> TokenFuture<'_> {
+impl SessionSource for StaticSession {
+    fn cookies(&self) -> SessionFuture<'_> {
         Box::pin(async move { Ok(self.0.clone()) })
     }
 
-    fn renew<'a>(&'a self, _rejected: &'a str) -> TokenFuture<'a> {
+    fn renew<'a>(&'a self, _rejected: &'a Cookies) -> SessionFuture<'a> {
         Box::pin(async { Err(ApiError::Unauthorized) })
     }
+
+    fn update(&self, _used: &Cookies, _new: Cookies) {}
 }
 
 /// HTTP client with the settings every request to FitTrackee needs.
 ///
-/// Redirects are not followed: they silently turn a `POST` into a `GET` and drop the
-/// authorization header.
+/// Redirects are not followed: they silently turn a `POST` into a `GET`, and credentials must
+/// not travel to another address.
 pub fn http_client() -> Result<reqwest::Client, ApiError> {
     Ok(reqwest::Client::builder()
         .user_agent(crate::USER_AGENT)
@@ -82,15 +83,19 @@ pub async fn server_config(
 pub struct ApiClient {
     http: reqwest::Client,
     instance: InstanceUrl,
-    tokens: Arc<dyn TokenSource>,
+    session: Arc<dyn SessionSource>,
 }
 
 impl ApiClient {
-    pub fn new(http: reqwest::Client, instance: InstanceUrl, tokens: Arc<dyn TokenSource>) -> Self {
+    pub fn new(
+        http: reqwest::Client,
+        instance: InstanceUrl,
+        session: Arc<dyn SessionSource>,
+    ) -> Self {
         Self {
             http,
             instance,
-            tokens,
+            session,
         }
     }
 
@@ -183,7 +188,7 @@ impl ApiClient {
         read(response).await
     }
 
-    /// Sends an authenticated request, renewing the token once if the server refuses it.
+    /// Sends an authenticated request, signing in again once if the server refuses it.
     ///
     /// Repeating after a 401 is safe even for uploads, as the server rejects the request before
     /// acting on it. Nothing else is ever retried automatically.
@@ -194,15 +199,22 @@ impl ApiClient {
         build: impl Fn(RequestBuilder) -> RequestBuilder,
     ) -> Result<Response, ApiError> {
         let url = self.instance.join(path);
-        let token = self.tokens.access_token().await?;
-        let request = self.http.request(method.clone(), url.clone());
-        let response = build(request.bearer_auth(&token)).send().await?;
+        let attempt = async |cookies: &Cookies| {
+            let request = self.http.request(method.clone(), url.clone());
+            let response = build(cookies.apply(request, &method)).send().await?;
+            // Like a browser, take over the extended session the server hands out.
+            if let Some(new) = Cookies::from_headers(response.headers()) {
+                self.session.update(cookies, new);
+            }
+            Ok::<_, ApiError>(response)
+        };
+        let cookies = self.session.cookies().await?;
+        let response = attempt(&cookies).await?;
         if response.status() != StatusCode::UNAUTHORIZED {
             return Ok(response);
         }
-        let token = self.tokens.renew(&token).await?;
-        let request = self.http.request(method, url);
-        let response = build(request.bearer_auth(&token)).send().await?;
+        let cookies = self.session.renew(&cookies).await?;
+        let response = attempt(&cookies).await?;
         if response.status() == StatusCode::UNAUTHORIZED {
             return Err(ApiError::Unauthorized);
         }

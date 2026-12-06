@@ -8,7 +8,6 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_REDIRECT_PORT: u16 = 8765;
 pub const DEFAULT_TILE_URL: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
 /// Overrides the configuration directory, mainly for tests and portable setups.
@@ -45,9 +44,11 @@ pub enum SortOrder {
 #[serde(default)]
 pub struct Config {
     pub instance_url: Option<String>,
-    pub client_id: Option<String>,
-    pub redirect_port: u16,
-    /// Keep tokens in a file only readable by the user, for systems without a keyring.
+    /// Set while signed in, or until the user disconnects.
+    pub email: Option<String>,
+    /// Keep the password, so signing in needs no further input.
+    pub remember_password: bool,
+    /// Keep the password in a file only readable by the user, for systems without a keyring.
     pub allow_token_file: bool,
 
     pub source_dir: Option<PathBuf>,
@@ -68,8 +69,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             instance_url: None,
-            client_id: None,
-            redirect_port: DEFAULT_REDIRECT_PORT,
+            email: None,
+            remember_password: true,
             allow_token_file: false,
             source_dir: None,
             recursive: false,
@@ -152,7 +153,7 @@ impl AppDirs {
         self.data.join("state.json")
     }
 
-    pub fn token_file(&self) -> PathBuf {
+    pub fn secrets_file(&self) -> PathBuf {
         self.data.join("credentials.json")
     }
 
@@ -213,7 +214,7 @@ mod tests {
         fs::write(&path, "recursive = true\n").unwrap();
         let partial = Config::load(&path).unwrap();
         assert!(partial.recursive);
-        assert_eq!(partial.redirect_port, DEFAULT_REDIRECT_PORT);
+        assert!(partial.remember_password);
     }
 
     #[test]

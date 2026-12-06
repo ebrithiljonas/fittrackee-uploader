@@ -11,6 +11,3 @@
 .vscode/
 .idea/
 .DS_Store
-
-# Local test instance state
-/testing/fittrackee/.state/

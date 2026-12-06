@@ -109,6 +109,7 @@ struct Shared {
 
 async fn dispatch(shared: Arc<Shared>, inbox: &mut commands::UnboundedReceiver<Command>) {
     files::publish_memory(&shared);
+    tokio::spawn(account::keep_alive(shared.clone()));
     // Only one change of the connection can be under way.
     let mut connecting: Option<JoinHandle<()>> = None;
     let mut cancel = |next: Option<JoinHandle<()>>| {
@@ -126,6 +127,9 @@ async fn dispatch(shared: Arc<Shared>, inbox: &mut commands::UnboundedReceiver<C
                 cancel(Some(tokio::spawn(account::connect(shared, request))));
             }
             Command::CancelConnect => cancel(None),
+            Command::ForgetPassword(config) => {
+                tokio::spawn(account::forget_password(shared, config));
+            }
             Command::Disconnect(config) => {
                 cancel(Some(tokio::spawn(account::disconnect(shared, config))));
             }

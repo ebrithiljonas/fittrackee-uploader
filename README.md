@@ -1,7 +1,7 @@
 # FitTrackee Uploader
 
 A desktop application to upload your workout files to [FitTrackee](https://docs.fittrackee.org/), for
-**FitTrackee 1.4.0 and newer**.
+**FitTrackee 1.4.0b2 and newer**.
 
 Point it at a folder, for example your watch once it is connected. It lists the workouts, shows the
 track and the key numbers, and uploads the original file with the sport, equipment, title and notes
@@ -15,7 +15,7 @@ you choose.
 - Recordings without GPS (treadmill, trainer) are added as workouts without a file
 - Sport suggested from the file, default equipment, title suggestions from earlier uploads
 - Remembers what was uploaded or skipped; can move uploaded files elsewhere and rename them
-- Signs in with OAuth 2.0: the application never sees your password
+- Sign in with email and password; remembering the password is your choice
 - Light and dark theme, keyboard driven
 - A single executable for Linux and Windows, plus a command line tool, `ftu`
 
@@ -42,29 +42,23 @@ cargo build --release
 
 ## Connecting to your instance
 
-FitTrackee asks every user to register third party applications themselves. You only do this once.
+Start the application and enter the address of your instance, your email address and your password.
 
-1. Start the application and enter the address of your instance.
-2. Choose **Open registration page** (or go to _Account → Apps → Add a new application_ on your
-   instance) and create an app with any name and:
-   - Redirect URL: `http://127.0.0.1:8765/callback`
-   - Scopes: `profile:read`, `workouts:read`, `workouts:write`, `equipments:read`
-3. Copy the **client ID** and **client secret** FitTrackee shows into the application.
-4. Choose **Connect in the browser**, sign in there and allow access.
+The uploader signs in the way FitTrackee's own web interface does, so it has **full access to your
+account** while signed in. FitTrackee does not offer this login to third party applications
+officially; a future release could change it.
 
-The authorization lasts as long as you use the application at least every 20 days; after that you
-are asked to allow access again.
+### Your password
 
-If port 8765 is taken on your computer, change it in the settings and use the same port in the
-redirect URL of the app.
+- With **Remember password** ticked, it is stored and the application signs in by itself.
+- Without it, the password is not stored. You are asked for it on every start, and again if the
+  session ends, for example after the computer slept for a while.
 
-### Where the secrets go
+A remembered password goes into the system keyring: the Windows Credential Manager, or on Linux a
+Secret Service provider such as GNOME Keyring or KWallet. On a system without one you can opt in to
+keeping it in a file only your user can read. That file is **not encrypted**.
 
-The client secret and the tokens are stored in the system keyring: the Windows Credential Manager, or
-on Linux a Secret Service provider such as GNOME Keyring or KWallet. On a system without one you can
-opt in to keeping them in a file only your user can read. That file is **not encrypted**.
-
-Use `https` for your instance. Over plain `http` anyone on the network can read the tokens.
+Over plain `http` anyone on the network can read your password.
 
 ## Using it
 
@@ -94,7 +88,7 @@ administrator can raise these limits.
 `ftu` shares the settings, connection and upload history with the application.
 
 ```sh
-ftu login --instance fit.example.org --client-id <ID>   # asks for the client secret
+ftu login --instance fit.example.org --email me@example.org --remember-password
 ftu scan ~/watch/Activity                               # what is new?
 ftu upload ~/watch/Activity --dry-run                   # what would happen?
 ftu upload ride.fit --sport "Cycling (Sport)" --title "Sunday ride"
@@ -113,7 +107,7 @@ Setting `FTU_CONFIG_DIR` keeps settings, history and cache in a folder of your c
 
 ## Upgrading from the Python version
 
-Version 2 is a complete rewrite and does not read the old settings: connect again and choose your
+Version 2 is a complete rewrite and does not read the old settings: sign in again and choose your
 folders. The old `config.json` contains a login token, so delete it.
 
 ## Development
@@ -126,7 +120,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 | Crate | Content |
 |---|---|
-| `crates/ftu-core` | API client, OAuth, file parsing, queue, upload logic |
+| `crates/ftu-core` | API client, sign in, file parsing, queue, upload logic |
 | `crates/ftu-gui` | The desktop application (egui) |
 | `crates/ftu-cli` | The `ftu` command line tool |
 | `xtask` | Test instance, test fixtures, icon |

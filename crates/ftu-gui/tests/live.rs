@@ -96,9 +96,8 @@ fn workout_titles() -> Vec<String> {
 #[test]
 #[ignore = "needs the local test instance"]
 fn from_first_start_to_disconnect() {
-    let credentials = testenv::credentials().expect("run `cargo xtask testenv up` first");
     testenv::Session::login()
-        .unwrap()
+        .expect("run `cargo xtask testenv up` first")
         .delete_all_workouts()
         .unwrap();
 
@@ -120,36 +119,24 @@ fn from_first_start_to_disconnect() {
         move_after_upload: true,
         rename_after_upload: true,
         allow_token_file: true,
-        redirect_port: testenv::REDIRECT_PORT,
         ..Config::default()
     }
     .save(&dirs.config_file())
     .unwrap();
 
-    // First start: connect.
+    // First start: sign in.
     let mut harness = start(dirs.clone());
     harness.run_steps(3);
     let Screen::Onboarding(form) = &mut harness.state_mut().screen else {
         panic!("expected onboarding")
     };
-    form.instance = credentials.base_url.clone();
-    form.client_id = credentials.client_id.clone();
-    form.client_secret = credentials.client_secret.clone();
+    form.instance = testenv::base_url();
+    form.email = testenv::EMAIL.into();
+    form.password = testenv::PASSWORD.into();
     harness.run_steps(2);
     harness
-        .get_by_label(&format!(
-            "{}  Connect in the browser",
-            icon::PLUGS_CONNECTED
-        ))
+        .get_by_label(&format!("{}  Sign in", icon::SIGN_IN))
         .click();
-    wait(&mut harness, "the authorization address", |app| {
-        matches!(app.connection, Connection::Connecting { url: Some(_) })
-    });
-    let Connection::Connecting { url: Some(url) } = &harness.state().connection else {
-        unreachable!()
-    };
-    let redirect = testenv::Session::login().unwrap().approve(url).unwrap();
-    reqwest::blocking::get(redirect).unwrap();
     wait(&mut harness, "the account and the files", |app| {
         app.account().is_some() && app.scan == Scan::Idle && app.queue.items.len() == 4
     });
@@ -183,7 +170,8 @@ fn from_first_start_to_disconnect() {
 
     // Second start: still connected, decisions remembered.
     let config = Config::load(&dirs.config_file()).unwrap();
-    assert_eq!(config.client_id.as_ref(), Some(&credentials.client_id));
+    assert_eq!(config.email.as_deref(), Some(testenv::EMAIL));
+    assert!(config.remember_password);
     let mut harness = start(dirs.clone());
     wait(&mut harness, "the restored connection", |app| {
         app.account().is_some() && app.scan == Scan::Idle && !app.queue.items.is_empty()
