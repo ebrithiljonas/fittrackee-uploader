@@ -30,7 +30,9 @@ services:
     volumes:
       - db:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U fittrackee -d fittrackee"]
+      # Over TCP: while a new database is initialised, PostgreSQL already answers on its socket
+      # but not yet to FitTrackee.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U fittrackee -d fittrackee"]
       interval: 3s
       timeout: 10s
       retries: 20
@@ -44,7 +46,7 @@ services:
       retries: 20
 
   fittrackee:
-    image: fittrackee/fittrackee:v1.4.0b2
+    image: fittrackee/fittrackee:${FTU_TEST_VERSION:-v1.4.0b2}
     environment: *fittrackee-env
     command: sh docker-entrypoint.sh
     ports:
@@ -67,7 +69,7 @@ services:
       retries: 60
 
   fittrackee-workers:
-    image: fittrackee/fittrackee:v1.4.0b2
+    image: fittrackee/fittrackee:${FTU_TEST_VERSION:-v1.4.0b2}
     environment: *fittrackee-env
     command: dramatiq fittrackee.tasks:broker --processes=1 --threads=2
     volumes:

@@ -13,7 +13,7 @@ pub use store::{
 pub enum AuthError {
     #[error("email or password is wrong, or the account is not active")]
     InvalidCredentials,
-    #[error("this FitTrackee version signs in differently, version 1.4.0b2 or newer is needed")]
+    #[error("this FitTrackee version signs in differently, version 1.3.8 or newer is needed")]
     Unsupported,
     #[error("too many requests, please wait a moment and try again")]
     RateLimited,

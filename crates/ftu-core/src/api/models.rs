@@ -1,5 +1,5 @@
-//! Types exchanged with the FitTrackee 1.4 API. Responses carry many more fields than we use;
-//! unknown ones are ignored so that server updates do not break the client.
+//! Types exchanged with the FitTrackee API, 1.3.8 and newer. Responses carry many more fields than
+//! we use; unknown ones are ignored so that server updates do not break the client.
 
 use std::collections::BTreeMap;
 
@@ -12,7 +12,7 @@ pub const MISC_EQUIPMENT_LIMIT: usize = 5;
 pub const MISC_EQUIPMENT_TYPE: &str = "Misc";
 
 /// Oldest supported server version.
-pub const MINIMUM_VERSION: (u32, u32) = (1, 4);
+pub const MINIMUM_VERSION: (u32, u32, u32) = (1, 3, 8);
 
 /// Public instance configuration (`GET /api/config`).
 #[derive(Debug, Clone, Deserialize)]
@@ -34,21 +34,25 @@ impl ServerConfig {
     /// What to tell the user if the server is too old.
     pub fn unsupported_reason(&self) -> Option<String> {
         (!self.is_supported()).then(|| {
+            let (major, minor, patch) = MINIMUM_VERSION;
             format!(
-                "FitTrackee {} is too old, version {}.{} or newer is needed",
-                self.version, MINIMUM_VERSION.0, MINIMUM_VERSION.1
+                "FitTrackee {} is too old, version {major}.{minor}.{patch} or newer is needed",
+                self.version
             )
         })
     }
 }
 
-/// Major and minor number of versions such as `1.4.0b2` or `1.10.1`.
-fn parse_version(version: &str) -> Option<(u32, u32)> {
+/// Major, minor and patch number of versions such as `1.4.0b2` or `1.10.1`.
+fn parse_version(version: &str) -> Option<(u32, u32, u32)> {
     let mut parts = version.trim_start_matches('v').split('.').map(|part| {
         let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
         digits.parse().ok()
     });
-    Some((parts.next()??, parts.next()??))
+    let major = parts.next()??;
+    let minor = parts.next()??;
+    let patch = parts.next().unwrap_or(Some(0))?;
+    Some((major, minor, patch))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -242,11 +246,13 @@ mod tests {
     }
 
     #[test]
-    fn supports_1_4_prereleases_and_newer() {
-        for version in ["1.4.0b2", "1.4.0", "1.10.0", "2.0.0", "v1.4.1"] {
+    fn supports_1_3_8_and_newer() {
+        for version in [
+            "1.3.8", "1.3.10", "1.4.0b2", "1.4", "1.10.0", "2.0.0", "v1.4.1",
+        ] {
             assert!(config(version).is_supported(), "{version}");
         }
-        for version in ["1.3.8", "0.12.0", "garbage", ""] {
+        for version in ["1.3.7", "1.3", "1.2.9", "0.12.0", "garbage", "1.3.x", ""] {
             assert!(!config(version).is_supported(), "{version}");
         }
     }

@@ -1,6 +1,6 @@
 # Local FitTrackee test instance
 
-A throwaway FitTrackee 1.4.0b2 instance for development and integration tests. It needs Docker
+A throwaway FitTrackee instance (1.4.0b2 unless chosen otherwise) for development and integration tests. It needs Docker
 with the Compose plugin. It only listens on `127.0.0.1:5055` (override with `FTU_TEST_PORT`),
 uses fixed dummy secrets and must never be exposed or used for real data.
 
@@ -11,6 +11,17 @@ cargo xtask testenv down [--volumes] # stop, optionally deleting all data
 ```
 
 Web UI login: `uploader@example.test` / `uploader-test-password`.
+
+## Other versions
+
+The oldest supported version is 1.3.8. `FTU_TEST_VERSION` names the image tag; give each version its
+own port. It runs next to the default instance with separate data. Set both variables for every
+command, tests included:
+
+```sh
+export FTU_TEST_VERSION=v1.3.8 FTU_TEST_PORT=5056
+cargo xtask testenv up
+```
 
 ## Live integration tests
 

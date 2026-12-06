@@ -30,11 +30,32 @@ fn compose_dir() -> PathBuf {
     workspace_root().join("testing/fittrackee")
 }
 
+/// `docker compose` for the test instance. Another FitTrackee version, chosen with
+/// `FTU_TEST_VERSION`, gets a project of its own: a database cannot be shared between versions.
+fn compose_command() -> Command {
+    let mut command = Command::new("docker");
+    command.arg("compose").current_dir(compose_dir());
+    if let Ok(version) = std::env::var("FTU_TEST_VERSION")
+        && !version.is_empty()
+    {
+        command.args(["--project-name", &project_name(&version)]);
+    }
+    command
+}
+
+/// Project names allow only lowercase letters, digits, dashes and underscores.
+fn project_name(version: &str) -> String {
+    let safe: String = version
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    format!("ftu-testing-{safe}")
+}
+
 fn compose(args: &[&str]) -> Result<()> {
-    let status = Command::new("docker")
-        .arg("compose")
+    let status = compose_command()
         .args(args)
-        .current_dir(compose_dir())
         .status()
         .context("could not run `docker compose`")?;
     if !status.success() {
@@ -87,19 +108,10 @@ pub fn seed() -> Result<()> {
 /// Archives with more than 10 files are processed by the task queue. The default configuration
 /// rejects those outright, so raise the limit to make the asynchronous path testable.
 fn allow_large_archives() -> Result<()> {
-    let output = Command::new("docker")
-        .args([
-            "compose",
-            "exec",
-            "-T",
-            "fittrackee-db",
-            "psql",
-            "-U",
-            "fittrackee",
-        ])
+    let output = compose_command()
+        .args(["exec", "-T", "fittrackee-db", "psql", "-U", "fittrackee"])
         .args(["-d", "fittrackee", "-c"])
         .arg("UPDATE app_config SET file_limit_import = 50 WHERE file_limit_import < 50")
-        .current_dir(compose_dir())
         .output()
         .context("could not run `docker compose`")?;
     if !output.status.success() {

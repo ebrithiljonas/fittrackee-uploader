@@ -13,6 +13,7 @@ use ftu_core::{
     api::{ApiClient, ApiError, http_client},
     auth::{MemoryStore, SecretStore, Session},
     instance::InstanceUrl,
+    parse::SportHint,
     queue::Entry,
     upload::{self, Choices, Plan},
 };
@@ -107,7 +108,15 @@ async fn upload_entry(client: &ApiClient, entry: &Entry, choices: Choices) -> up
 async fn choices_for(client: &ApiClient, entry: &Entry) -> Choices {
     let sports = client.sports().await.unwrap();
     let hint = entry.summary().and_then(|s| s.sport);
+    // Servers before 1.4 have no Triathlon sport.
+    let without_triathlon =
+        hint == Some(SportHint::Triathlon) && !sports.iter().any(|s| s.label == "Triathlon");
     let sport = upload::suggest_sport(&sports, hint)
+        .or_else(|| {
+            sports
+                .iter()
+                .find(|s| without_triathlon && s.label == "Running")
+        })
         .unwrap_or_else(|| panic!("no sport suggested for {}", entry.file_name()));
     Choices {
         sport_id: sport.id,

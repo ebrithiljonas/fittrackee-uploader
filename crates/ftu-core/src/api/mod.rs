@@ -1,4 +1,4 @@
-//! Client for the FitTrackee REST API, version 1.4.0b2 and newer.
+//! Client for the FitTrackee REST API, version 1.3.8 and newer.
 
 mod client;
 mod cookies;

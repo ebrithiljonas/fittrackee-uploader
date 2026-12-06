@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand};
 
 use crate::context::Context;
 
-/// Upload workouts to FitTrackee 1.4.0b2 and newer.
+/// Upload workouts to FitTrackee 1.3.8 and newer.
 #[derive(Debug, Parser)]
 #[command(name = "ftu", version)]
 struct Cli {

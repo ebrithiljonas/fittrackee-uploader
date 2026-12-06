@@ -1,7 +1,7 @@
 # FitTrackee Uploader
 
 A desktop application to upload your workout files to [FitTrackee](https://docs.fittrackee.org/), for
-**FitTrackee 1.4.0b2 and newer**.
+**FitTrackee 1.3.8 and newer**.
 
 Point it at a folder, for example your watch once it is connected. It lists the workouts, shows the
 track and the key numbers, and uploads the original file with the sport, equipment, title and notes

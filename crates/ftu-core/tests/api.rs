@@ -1,4 +1,4 @@
-//! API client against a mock server. Response bodies mirror what FitTrackee 1.4.0b2 sends.
+//! API client against a mock server. Response bodies mirror what FitTrackee sends.
 
 #![allow(clippy::unwrap_used)]
 use std::sync::{
