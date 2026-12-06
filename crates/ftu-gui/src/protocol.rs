@@ -153,7 +153,7 @@ pub enum Event {
     },
     ConnectFailed {
         message: String,
-        /// No keyring is available, so the user may allow the token file.
+        /// No keyring is available, so the user may allow the password file.
         keyring: bool,
     },
     Disconnected {
