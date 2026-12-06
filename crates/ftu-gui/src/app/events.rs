@@ -137,7 +137,7 @@ impl App {
         self.connection = Connection::SignedOut;
         if let Some(form) = &mut self.password_prompt {
             form.error = Some(message);
-            form.offer_token_file |= keyring;
+            form.offer_password_file |= keyring;
             return;
         }
         let mut form = match std::mem::replace(&mut self.screen, Screen::Main) {
@@ -145,7 +145,7 @@ impl App {
             _ => self.onboarding_form(),
         };
         form.error = Some(message);
-        form.offer_token_file |= keyring;
+        form.offer_password_file |= keyring;
         self.screen = Screen::Onboarding(form);
     }
 

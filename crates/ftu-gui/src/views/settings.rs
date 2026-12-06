@@ -150,7 +150,7 @@ fn body(
             });
         });
         ui.checkbox(
-            &mut config.allow_token_file,
+            &mut config.allow_password_file,
             "Without a system keyring, keep the password in an unencrypted private file",
         );
     });

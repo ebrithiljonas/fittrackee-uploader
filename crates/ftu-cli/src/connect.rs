@@ -40,7 +40,7 @@ pub async fn login(mut context: Context, args: Login) -> Result<()> {
         .email
         .or_else(|| context.config.email.clone())
         .context("--email is required")?;
-    context.config.allow_token_file |= args.insecure_password_file;
+    context.config.allow_password_file |= args.insecure_password_file;
 
     let http = http_client()?;
     let server = server_config(&http, &instance).await?;

@@ -29,7 +29,7 @@ impl Context {
     }
 
     pub fn store(&self) -> Result<Arc<dyn SecretStore>> {
-        open_store(&self.dirs.secrets_file(), self.config.allow_token_file)
+        open_store(&self.dirs.secrets_file(), self.config.allow_password_file)
             .context("cannot open the credential store (see `ftu login --insecure-password-file`)")
     }
 

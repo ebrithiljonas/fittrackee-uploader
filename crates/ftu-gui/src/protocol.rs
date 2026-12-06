@@ -19,7 +19,7 @@ pub struct ConnectRequest {
     pub email: String,
     pub password: String,
     pub remember: bool,
-    pub allow_token_file: bool,
+    pub allow_password_file: bool,
 }
 
 impl fmt::Debug for ConnectRequest {

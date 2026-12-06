@@ -161,9 +161,9 @@ impl App {
             email: self.config.email.clone().unwrap_or_default(),
             password: String::new(),
             remember: self.config.remember_password,
-            allow_token_file: self.config.allow_token_file,
+            allow_password_file: self.config.allow_password_file,
             error: None,
-            offer_token_file: false,
+            offer_password_file: false,
         }
     }
 
@@ -363,7 +363,7 @@ impl App {
         }
         form.error = None;
         let request = form.request();
-        self.config.allow_token_file = form.allow_token_file;
+        self.config.allow_password_file = form.allow_password_file;
         self.config.remember_password = form.remember;
         self.connection = Connection::Connecting;
         self.worker.send(Command::Connect(request));

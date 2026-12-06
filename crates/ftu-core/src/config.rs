@@ -49,7 +49,7 @@ pub struct Config {
     /// Keep the password, so signing in needs no further input.
     pub remember_password: bool,
     /// Keep the password in a file only readable by the user, for systems without a keyring.
-    pub allow_token_file: bool,
+    pub allow_password_file: bool,
 
     pub source_dir: Option<PathBuf>,
     pub recursive: bool,
@@ -73,7 +73,7 @@ impl Default for Config {
             instance_url: None,
             email: None,
             remember_password: true,
-            allow_token_file: false,
+            allow_password_file: false,
             source_dir: None,
             recursive: false,
             sort: SortOrder::default(),

@@ -117,7 +117,7 @@ pub async fn restore(shared: Arc<Shared>, config: Config) {
             return Ok(());
         };
         let session = if config.remember_password {
-            let store = store(&shared, config.allow_token_file).await?;
+            let store = store(&shared, config.allow_password_file).await?;
             Session::restore(http_client()?, instance, email, store).await?
         } else {
             None
@@ -168,10 +168,10 @@ async fn try_connect(shared: &Shared, request: ConnectRequest) -> Result<(), Fai
         return Err(Failure::Other(reason));
     }
     let remember = if request.remember {
-        Some(store(shared, request.allow_token_file).await?)
+        Some(store(shared, request.allow_password_file).await?)
     } else {
         // An earlier password must not stay behind. Without a keyring there is none.
-        if let Ok(store) = store(shared, request.allow_token_file).await {
+        if let Ok(store) = store(shared, request.allow_password_file).await {
             auth::forget_password(store, &instance, &email).await?;
         }
         None
@@ -212,7 +212,7 @@ async fn delete_stored_password(shared: &Shared, config: &Config) -> Result<(), 
     if let Some((instance, email)) = configured(config)?
         && config.remember_password
     {
-        let store = store(shared, config.allow_token_file).await?;
+        let store = store(shared, config.allow_password_file).await?;
         auth::forget_password(store, &instance, &email).await?;
     }
     Ok(())

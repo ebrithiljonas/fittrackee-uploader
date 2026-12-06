@@ -118,7 +118,7 @@ fn from_first_start_to_disconnect() {
         uploaded_dir: Some(done.clone()),
         move_after_upload: true,
         rename_after_upload: true,
-        allow_token_file: true,
+        allow_password_file: true,
         ..Config::default()
     }
     .save(&dirs.config_file())

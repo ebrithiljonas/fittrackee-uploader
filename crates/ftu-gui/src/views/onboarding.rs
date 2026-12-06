@@ -18,11 +18,11 @@ pub struct Form {
     pub password: String,
     /// Store the password.
     pub remember: bool,
-    pub allow_token_file: bool,
+    pub allow_password_file: bool,
     /// Why the last attempt failed.
     pub error: Option<String>,
     /// No keyring is available.
-    pub offer_token_file: bool,
+    pub offer_password_file: bool,
 }
 
 impl std::fmt::Debug for Form {
@@ -48,7 +48,7 @@ impl Form {
             email: self.email.clone(),
             password: self.password.clone(),
             remember: self.remember,
-            allow_token_file: self.allow_token_file,
+            allow_password_file: self.allow_password_file,
         }
     }
 }
@@ -77,9 +77,9 @@ fn password_fields(ui: &mut Ui, form: &mut Form, actions: &mut Vec<Action>) {
             ui.add(egui::Label::new(error).wrap());
         });
     }
-    if form.offer_token_file {
+    if form.offer_password_file {
         ui.checkbox(
-            &mut form.allow_token_file,
+            &mut form.allow_password_file,
             "Keep the password in an unencrypted private file instead",
         );
     }

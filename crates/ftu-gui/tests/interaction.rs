@@ -462,7 +462,7 @@ fn a_missing_keyring_offers_the_private_file() {
     let Screen::Onboarding(form) = &test.app().screen else {
         panic!("expected onboarding")
     };
-    assert!(form.allow_token_file);
+    assert!(form.allow_password_file);
 }
 
 #[test]
