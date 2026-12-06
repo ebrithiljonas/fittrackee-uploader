@@ -31,8 +31,7 @@ walkers = "0.68"
 workspace = true
 
 [dev-dependencies]
-egui_kittest = { version = "0.38", features = ["wgpu", "snapshot", "eframe"] }
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+egui_kittest = { version = "0.38", features = ["wgpu", "eframe"] }
 tempfile = "3.27.0"
 xtask = { path = "../../xtask" }
 

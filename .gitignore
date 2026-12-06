@@ -1,10 +1,7 @@
 # Rust
 /target/
 **/*.rs.bk
-# New egui_kittest snapshots that have not been accepted yet
-**/tests/snapshots/**/*.new.png
-**/tests/snapshots/**/*.diff.png
-**/tests/snapshots/**/*.old.png
+# New insta snapshots that have not been accepted yet
 *.snap.new
 
 # Editors / OS

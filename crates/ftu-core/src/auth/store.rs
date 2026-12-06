@@ -159,13 +159,7 @@ impl FileStore {
     fn read(&self) -> Result<HashMap<String, Secrets>, StoreError> {
         match fs::read(&self.path) {
             Ok(bytes) => {
-                let all: HashMap<String, serde_json::Value> = serde_json::from_slice(&bytes)
-                    .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-                // Entries this version cannot use, such as old tokens, go with the next write.
-                Ok(all
-                    .into_iter()
-                    .filter_map(|(key, value)| Some((key, serde_json::from_value(value).ok()?)))
-                    .collect())
+                serde_json::from_slice(&bytes).map_err(|e| StoreError::Corrupt(e.to_string()))
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(HashMap::new()),
             Err(e) => Err(self.io(e)),
@@ -269,17 +263,6 @@ mod tests {
             !text.contains("secret-") && !text.contains("-secret"),
             "{text}"
         );
-    }
-
-    #[test]
-    fn entries_of_other_versions_do_not_break_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("credentials.json");
-        fs::write(&path, r#"{"id@x":{"client_secret":"old"}}"#).unwrap();
-        let store = FileStore::new(path.clone());
-        store.save("a", &secrets()).unwrap();
-        assert_eq!(store.load("a").unwrap(), Some(secrets()));
-        assert!(!fs::read_to_string(path).unwrap().contains("client_secret"));
     }
 
     /// Writes to the real keyring of whoever runs it.

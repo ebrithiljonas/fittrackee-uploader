@@ -15,8 +15,6 @@ x-fittrackee-env: &fittrackee-env
   DATABASE_URL: postgresql://fittrackee:fittrackee@fittrackee-db:5432/fittrackee
   REDIS_URL: redis://fittrackee-redis:6379
   UI_URL: http://127.0.0.1:${FTU_TEST_PORT:-5055}
-  # The test instance is plain HTTP on loopback.
-  AUTHLIB_INSECURE_TRANSPORT: "1"
   # No outgoing tile requests while generating static maps in tests.
   DEFAULT_STATICMAP: "False"
 
