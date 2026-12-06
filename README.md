@@ -123,6 +123,32 @@ cargo clippy --workspace --all-targets -- -D warnings
 Integration tests run against a throwaway FitTrackee in Docker, see
 [`testing/fittrackee/`](testing/fittrackee/).
 
+## GitHub workflows
+
+| Workflow | Runs on | What it does |
+|---|---|---|
+| [`ci.yml`](.github/workflows/ci.yml) | pushes to `main` and `rebuild/**`, pull requests | checks formatting and lints on Linux; runs the tests on Linux and Windows |
+| [`release.yml`](.github/workflows/release.yml) | pushing a tag starting with `v` | tests and builds both binaries on Linux and Windows, packs them with checksums, and creates a **draft** release |
+
+The tests that need a FitTrackee instance are skipped there.
+
+To run them, the repository needs:
+
+- GitHub Actions enabled (_Settings → Actions → General_), allowing the third party actions
+  `dtolnay/rust-toolchain` and `Swatinem/rust-cache`
+- an up to date, committed `Cargo.lock`, as the builds use `--locked`
+
+No secrets have to be set up. The release job asks for permission to write releases itself.
+
+To make a release, set the version in `Cargo.toml`, commit, then push a matching tag:
+
+```sh
+git tag -a v2.0.0 -m "FitTrackee Uploader 2.0.0"
+git push origin v2.0.0
+```
+
+Check the draft on the releases page and publish it.
+
 ## Map data
 
 The preview map shows tiles from [OpenStreetMap](https://www.openstreetmap.org/copyright) unless you
